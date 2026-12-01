@@ -2424,9 +2424,9 @@ dependencies = [
 
 [[package]]
 name = "rust-s3"
-version = "0.38.0"
+version = "0.39.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "15d4ed794cdfede6c59f81d485cae6bb63f47a7e35d190148d40754f783073c4"
+checksum = "56474f5368500452cf5781eecbe3e99585857f1cf6eae31ec00c79ac58b3d106"
 dependencies = [
  "async-trait",
  "aws-creds",
