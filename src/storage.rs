@@ -191,12 +191,15 @@ impl Storage {
     #[tracing::instrument(name = "get S3 file", skip(id))]
     pub async fn get_file(&self, id: &ArtifactId) -> Result<ArtifactStream, StorageError> {
         let idle = self.timeouts.stream_idle;
-        let mut file =
+        let file =
             tokio::time::timeout(idle, self.stream_bucket.get_object_stream(object_path(id)))
                 .await
                 .map_err(|_| StorageError::Unreachable(timed_out()))??;
-        file.bytes = Box::pin(with_idle_timeout(file.bytes, idle));
-        Ok(file)
+        let status_code = file.status_code;
+        Ok(ResponseDataStream::new(
+            Box::pin(with_idle_timeout(file, idle)),
+            status_code,
+        ))
     }
 
     /// Returns the user metadata stored on the S3 object, or reports that the
@@ -438,7 +441,7 @@ mod tests {
     async fn read_all(storage: &Storage) -> Result<usize, StorageError> {
         let mut file = storage.get_file(&artifact()).await?;
         let mut read = 0;
-        while let Some(chunk) = file.bytes.next().await {
+        while let Some(chunk) = file.next().await {
             read += chunk.map_err(StorageError::Unreachable)?.len();
         }
         Ok(read)

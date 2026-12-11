@@ -23,7 +23,7 @@ It runs in about one second after the first build. The test is `storage::tests::
 
 - The tool is an exhaustive sweep, not a prover. Kani is not installed here, and string formatting and URL parsing are poor fits for it.
 - The sweep builds values from up to 3 tokens of `a`, `.`, `%2e`, `%`, `/`, `\`, `?`, `#`. That is 585 values for `team` and for `hash`, so about 342,000 pairs.
-- For each accepted pair the test calls the real `ArtifactId::new` and `object_path`. It then builds the URL the way `rust-s3` 0.38 does: `s3::signing::uri_encode` on the path, then `url::Url::parse`.
+- For each accepted pair the test calls the real `ArtifactId::new` and `object_path`. It then builds the URL the way `rust-s3` 0.39 does: `s3::signing::uri_encode` on the path, then `url::Url::parse`.
 - It asserts three path segments with the first one equal to the bucket name. It asserts the same host and no query or fragment. It asserts that no two pairs give the same key.
 - Not covered: values longer than 3 tokens, other characters, non-ASCII input, how S3 itself treats a key, and what the HTTP route does before it calls `ArtifactId::new`.
 
@@ -50,6 +50,6 @@ Covered code:
 
 - `ArtifactId::new` and `is_key_segment` in `src/domain.rs`
 - `object_path` in `src/storage.rs`
-- `Request::url` and `signing::uri_encode` in `rust-s3` 0.38
+- `Request::url` and `signing::uri_encode` in `rust-s3` 0.39
 
-Last confirmed at commit `c832284`. Move this commit forward only after you confirm that the test still follows the covered code at the new commit.
+Last confirmed at commit `5f79dc1`. Move this commit forward only after you confirm that the test still follows the covered code at the new commit.
