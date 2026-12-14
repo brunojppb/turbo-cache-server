@@ -32,4 +32,5 @@ WORKDIR /app
 COPY --from=artifact /decay /usr/bin/decay
 COPY --from=certificates /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 ENV HOST="0.0.0.0"
+USER 65532:65532
 CMD ["/usr/bin/decay"]

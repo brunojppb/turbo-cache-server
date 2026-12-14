@@ -9,4 +9,5 @@ ARG TARGETARCH
 COPY --chmod=755 linux/${TARGETARCH}/decay /usr/bin/decay
 COPY --from=certificates /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 ENV HOST="0.0.0.0"
+USER 65532:65532
 CMD ["/usr/bin/decay"]

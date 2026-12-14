@@ -109,6 +109,8 @@ docker run \
   ghcr.io/brunojppb/turbo-cache-server:latest
 ```
 
+The image runs as UID/GID 65532, and the image filesystem is read-only to that user. To write log files, set `LOGS_DIRECTORY` to a mounted volume that UID 65532 can write.
+
 ## Authentication
 
 Turbo Cache Server runs **without authentication by default**. This is an
