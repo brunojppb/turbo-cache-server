@@ -3,7 +3,7 @@
 set -euo pipefail
 image="$1"
 binary="$2"
-image_user=$(docker inspect -f '{{.Config.User}}' "$image")
+image_user=$(docker image inspect -f '{{.Config.User}}' "$image")
 case "${image_user%%:*}" in
   '' | root | 0)
     echo 'Image must run as a non-root user' >&2
