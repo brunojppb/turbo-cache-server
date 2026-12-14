@@ -1,28 +1,24 @@
-import * as fs from "node:fs";
 import * as path from "node:path";
 import {
   getState,
   LOGS_DIR,
   DECAY_PID_KEY,
+  MAX_LOG_BYTES,
   isProcessRunning,
+  parsePid,
+  readLogTail,
   sleep,
 } from "./util.mjs";
 
-let pid = getState(DECAY_PID_KEY);
+// The post step runs after the job result is known. It must never fail the job.
+async function stopServer(pid) {
+  console.log(`Turbo Cache Server will be stopped on pid: ${pid}`);
 
-if (typeof pid === "undefined") {
-  console.error(`${DECAY_PID_KEY} state could not be found. Exiting...`);
-  process.exit(1);
-}
+  if (!isProcessRunning(pid)) {
+    console.log(`Process ${pid} is not running. It may have already exited.`);
+    return;
+  }
 
-pid = parseInt(pid);
-
-console.log(`Turbo Cache Server will be stopped on pid: ${pid}`);
-
-if (!isProcessRunning(pid)) {
-  console.log(`Process ${pid} is not running. It may have already exited.`);
-  // Continue to read logs anyway
-} else {
   try {
     process.kill(pid, "SIGTERM");
 
@@ -46,23 +42,46 @@ if (!isProcessRunning(pid)) {
         break;
       }
       case "EPERM": {
-        console.error(`Permission denied to kill process ${pid}.`);
+        console.log(`::warning::Permission denied to kill process ${pid}.`);
         break;
       }
       default: {
-        console.error("Error not mapped", err);
-        throw err;
+        console.log(`::warning::Could not stop process ${pid}: ${err.message}`);
       }
     }
   }
 }
 
-// Read logs and output it as-is so we can debug
-// any potential errors during the Turborepo remote cache API calls.
-// Logs are written on a "{crate_name}.log" file
-const logFile = path.resolve(LOGS_DIR, "decay.log");
-console.log(`Reading Turbo Cache Server logs from ${logFile}`);
-const serverLogs = fs.readFileSync(logFile, { encoding: "utf-8" });
-console.log(serverLogs);
+function printLogs() {
+  // Output the logs as-is to debug Turborepo remote cache API calls.
+  // Logs are written on a "{crate_name}.log" file
+  const logFile = path.resolve(LOGS_DIR, "decay.log");
+  console.log(`Reading Turbo Cache Server logs from ${logFile}`);
+  try {
+    const log = readLogTail(logFile);
+    if (log === null) {
+      console.log(`::warning::Log file ${logFile} does not exist.`);
+      return;
+    }
+    if (log.truncated) {
+      console.log(`Log file is large. Showing the last ${MAX_LOG_BYTES} bytes.`);
+    }
+    console.log(log.text);
+  } catch (err) {
+    console.log(`::warning::Could not read log file ${logFile}: ${err.message}`);
+  }
+}
+
+const pid = parsePid(getState(DECAY_PID_KEY));
+
+if (pid === null) {
+  console.log(
+    `::warning::${DECAY_PID_KEY} state is missing or invalid. The server did not start, so there is nothing to stop.`,
+  );
+} else {
+  await stopServer(pid);
+}
+
+printLogs();
 
 process.exit(0);

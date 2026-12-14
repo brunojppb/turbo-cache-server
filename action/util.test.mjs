@@ -1,7 +1,19 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import http from 'node:http';
-import { checkHealth, getBinaryName, healthUrl } from './util.mjs';
+import { spawn } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import {
+  checkHealth,
+  getBinaryName,
+  healthUrl,
+  isProcessRunning,
+  parsePid,
+  readLogTail,
+  saveState,
+} from './util.mjs';
 
 const PATH = '/management/health';
 
@@ -107,3 +119,92 @@ for (const [platform, arch] of [['darwin', 'x64'], ['linux', 'ia32'], ['win32', 
     assert.throws(() => getBinaryName(platform, arch), /does not support/);
   });
 }
+
+function tempDir(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'decay-test-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function withStateFile(t, file) {
+  const previous = process.env.GITHUB_STATE;
+  if (file === undefined) {
+    delete process.env.GITHUB_STATE;
+  } else {
+    process.env.GITHUB_STATE = file;
+  }
+  t.after(() => {
+    if (previous === undefined) {
+      delete process.env.GITHUB_STATE;
+    } else {
+      process.env.GITHUB_STATE = previous;
+    }
+  });
+}
+
+test('saveState appends a line with a trailing newline', (t) => {
+  const file = path.join(tempDir(t), 'state');
+  withStateFile(t, file);
+  saveState('A', '1');
+  saveState('B', '2');
+  assert.equal(fs.readFileSync(file, 'utf-8'), 'A=1\nB=2\n');
+});
+
+for (const value of [undefined, '1\n2', '1\r2', 12]) {
+  test(`saveState refuses the value ${JSON.stringify(value)}`, (t) => {
+    const file = path.join(tempDir(t), 'state');
+    withStateFile(t, file);
+    assert.throws(() => saveState('A', value));
+    assert.equal(fs.existsSync(file), false);
+  });
+}
+
+test('saveState throws without GITHUB_STATE', (t) => {
+  withStateFile(t, undefined);
+  assert.throws(() => saveState('A', '1'), /GITHUB_STATE/);
+});
+
+test('isProcessRunning is true for the current process', () => {
+  assert.equal(isProcessRunning(process.pid), true);
+});
+
+test('isProcessRunning is false after a child exits', async () => {
+  const child = spawn(process.execPath, ['-e', '']);
+  await new Promise((resolve) => child.once('close', resolve));
+  assert.equal(isProcessRunning(child.pid), false);
+});
+
+test('isProcessRunning is false for NaN', () => {
+  assert.equal(isProcessRunning(NaN), false);
+});
+
+for (const [input, expected] of [
+  ['123', 123],
+  [undefined, null],
+  ['', null],
+  ['0', null],
+  ['-1', null],
+  ['abc', null],
+  ['12abc', null],
+  ['1.5', null],
+]) {
+  test(`parsePid(${JSON.stringify(input)}) is ${expected}`, () => {
+    assert.equal(parsePid(input), expected);
+  });
+}
+
+test('readLogTail returns null for a missing file', (t) => {
+  assert.equal(readLogTail(path.join(tempDir(t), 'missing.log')), null);
+});
+
+test('readLogTail returns a small file whole', (t) => {
+  const file = path.join(tempDir(t), 'a.log');
+  fs.writeFileSync(file, 'hello');
+  assert.deepEqual(readLogTail(file), { text: 'hello', truncated: false });
+});
+
+test('readLogTail returns only the last bytes of a large file', (t) => {
+  const file = path.join(tempDir(t), 'a.log');
+  fs.writeFileSync(file, '0123456789');
+  assert.deepEqual(readLogTail(file, 4), { text: '6789', truncated: true });
+});

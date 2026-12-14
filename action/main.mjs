@@ -122,5 +122,5 @@ ${startupOutput}
 ${colorString(consoleColor.FgGreen, "Web server logs are being written at: ")}"${LOGS_DIR}"
 `);
 
-saveState(DECAY_PID_KEY, pid?.toString());
+saveState(DECAY_PID_KEY, String(pid));
 process.exit(0);

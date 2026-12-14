@@ -45,12 +45,31 @@ export function getState(key) {
  * @param {string} value
  */
 export function saveState(key, value) {
-  const state = `${key}=${value}`;
+  // A newline in the value would inject a second state entry.
+  if (typeof value !== "string" || /[\r\n]/.test(value)) {
+    throw new Error(`State value for ${key} must be a single-line string`);
+  }
+  const state = `${key}=${value}\n`;
   const stateFilePath = process.env.GITHUB_STATE;
   if (typeof stateFilePath !== "string") {
     throw new Error("GITHUB_STATE file not available");
   }
   fs.appendFileSync(stateFilePath, state);
+}
+
+/**
+ * Parse a saved process ID.
+ * Returns null unless the value is a positive integer written in digits.
+ * A zero or negative pid would signal a process group.
+ * @param {string | undefined} value
+ * @returns {number | null}
+ */
+export function parsePid(value) {
+  if (typeof value !== "string" || !/^[0-9]+$/.test(value)) {
+    return null;
+  }
+  const pid = Number(value);
+  return Number.isSafeInteger(pid) && pid > 0 ? pid : null;
 }
 
 /**
@@ -149,6 +168,36 @@ export async function checkHealth(url, { retries = 20, signal } = {}) {
   }
 
   return false;
+}
+
+export const MAX_LOG_BYTES = 1024 * 1024;
+
+/**
+ * Read the last bytes of a log file.
+ * Returns null when the file does not exist.
+ * @param {string} file
+ * @param {number} [maxBytes]
+ * @returns {{ text: string, truncated: boolean } | null}
+ */
+export function readLogTail(file, maxBytes = MAX_LOG_BYTES) {
+  let fd;
+  try {
+    fd = fs.openSync(file, "r");
+  } catch (error) {
+    if (error.code === "ENOENT") {
+      return null;
+    }
+    throw error;
+  }
+  try {
+    const { size } = fs.fstatSync(fd);
+    const length = Math.min(size, maxBytes);
+    const buffer = Buffer.alloc(length);
+    fs.readSync(fd, buffer, 0, length, size - length);
+    return { text: buffer.toString("utf-8"), truncated: size > maxBytes };
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 export function colorString(color, msg) {
