@@ -161,7 +161,7 @@ pub async fn get_file(req: HttpRequest, cache: Data<ArtifactCache>) -> impl Resp
         }
     };
 
-    let stream = response.bytes.map(|maybe_chunk| match maybe_chunk {
+    let stream = response.map(|maybe_chunk| match maybe_chunk {
         Ok(bytes) => Result::<Bytes, actix_web::error::Error>::Ok(bytes),
         Err(error) => {
             tracing::error!(error = error.to_string(), "Chunk stream error");
