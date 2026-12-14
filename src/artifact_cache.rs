@@ -100,7 +100,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn starts_a_download_without_waiting_for_a_slow_head() {
+    async fn starts_a_download_when_the_head_exceeds_its_wait() {
         let cache = cache(FakeS3::StallHead, Duration::from_millis(200));
 
         let result = tokio::time::timeout(Duration::from_secs(2), cache.get(&artifact()))
@@ -109,6 +109,11 @@ mod tests {
 
         let (_, metadata) = result.unwrap();
         assert_eq!(metadata, ArtifactMetadata::default());
+    }
+
+    #[test]
+    fn waits_for_the_head_less_than_the_request_limit() {
+        assert!(METADATA_WAIT < crate::storage::default_request_limit());
     }
 
     #[tokio::test]

@@ -93,10 +93,10 @@ pub async fn post_list_team_artifacts() -> impl Responder {
     HttpResponse::Ok().json(&EMPTY_HASHES)
 }
 
-/// Logs a storage failure and answers 503 when a retry can help, else 500.
+/// Logs a storage failure and answers 503 when S3 asked to retry later, else 500.
 fn storage_error_response(error: &StorageError, action: &'static str) -> HttpResponse {
     tracing::error!(error = %error, "{action}");
-    if error.is_retryable() {
+    if error.is_throttled() {
         HttpResponse::ServiceUnavailable().finish()
     } else {
         HttpResponse::InternalServerError().finish()

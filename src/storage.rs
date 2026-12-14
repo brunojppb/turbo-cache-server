@@ -35,6 +35,12 @@ impl Default for S3Timeouts {
     }
 }
 
+/// The default limit for one S3 request.
+#[cfg(test)]
+pub(crate) fn default_request_limit() -> Duration {
+    S3Timeouts::default().request
+}
+
 fn timed_out() -> S3Error {
     S3Error::Io(io::Error::new(
         io::ErrorKind::TimedOut,
@@ -129,18 +135,19 @@ pub enum StorageError {
     /// S3 asked the server to slow down: HTTP 503, or a SlowDown error code.
     Throttled { status: u16 },
     /// S3 answered with an HTTP error status other than 404 and throttling.
-    Rejected { status: u16 },
+    /// `code` is the S3 error code, kept only when it is short and plain.
+    Rejected { status: u16, code: Option<String> },
     /// The request did not reach S3, or S3 did not answer in time.
     Unreachable(S3Error),
-    /// Any other failure inside the S3 client (signing, parsing a response).
+    /// Any other failure inside the S3 client, such as building or signing a request, loading credentials, or parsing a response.
     Failed(S3Error),
     /// The client body ended in an error or stopped sending data.
     UploadBody(io::Error),
 }
 
 impl StorageError {
-    /// Tells whether the same request can succeed on a later try.
-    pub fn is_retryable(&self) -> bool {
+    /// Tells whether S3 asked the server to retry later.
+    pub fn is_throttled(&self) -> bool {
         matches!(self, Self::Throttled { .. })
     }
 }
@@ -149,12 +156,23 @@ impl fmt::Display for StorageError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotFound => write!(f, "no such object in the bucket"),
-            Self::Throttled { status } => write!(f, "S3 asked to slow down (HTTP {status})"),
-            Self::Rejected { status: 403 } => write!(
-                f,
-                "S3 denied access (HTTP 403); check that the credentials allow s3:GetObject, s3:PutObject and s3:ListBucket on the bucket"
-            ),
-            Self::Rejected { status } => write!(f, "S3 rejected the request (HTTP {status})"),
+            Self::Throttled { status } => {
+                write!(f, "S3 asked the server to retry later (HTTP {status})")
+            }
+            Self::Rejected { status, code } => {
+                let code_part = code
+                    .as_deref()
+                    .map(|code| format!(", code {code}"))
+                    .unwrap_or_default();
+                if *status == 403 && matches!(code.as_deref(), None | Some("AccessDenied")) {
+                    write!(
+                        f,
+                        "S3 denied access (HTTP 403{code_part}); check that the credentials allow s3:GetObject, s3:PutObject and s3:ListBucket on the bucket"
+                    )
+                } else {
+                    write!(f, "S3 returned an error (HTTP {status}{code_part})")
+                }
+            }
             Self::Unreachable(error) => write!(f, "S3 could not be reached: {error}"),
             Self::Failed(error) => write!(f, "S3 request failed: {error}"),
             Self::UploadBody(error) => {
@@ -175,6 +193,15 @@ impl std::error::Error for StorageError {
     }
 }
 
+/// Reads the S3 error code from an error body. Keeps nothing else of the body.
+fn s3_error_code(body: &str) -> Option<String> {
+    let start = body.find("<Code>")? + "<Code>".len();
+    let len = body[start..].find("</Code>")?;
+    let code = &body[start..start + len];
+    let plain = (1..=64).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_alphanumeric());
+    plain.then(|| code.to_owned())
+}
+
 impl From<S3Error> for StorageError {
     fn from(error: S3Error) -> Self {
         match error {
@@ -184,10 +211,13 @@ impl From<S3Error> for StorageError {
             {
                 Self::Throttled { status }
             }
-            S3Error::HttpFailWithBody(status, _) => Self::Rejected { status },
-            error @ (S3Error::Io(_) | S3Error::Reqwest(_) | S3Error::Http(_)) => {
-                Self::Unreachable(error)
-            }
+            S3Error::HttpFailWithBody(status, body) => Self::Rejected {
+                status,
+                code: s3_error_code(&body),
+            },
+            error @ S3Error::Http(_) => Self::Failed(error),
+            S3Error::Reqwest(error) if error.is_builder() => Self::Failed(S3Error::Reqwest(error)),
+            error @ (S3Error::Io(_) | S3Error::Reqwest(_)) => Self::Unreachable(error),
             other => Self::Failed(other),
         }
     }
@@ -473,7 +503,13 @@ pub(crate) mod tests {
     fn maps_403_to_rejected_with_an_iam_hint() {
         let error = http_fail(403, "");
 
-        assert!(matches!(error, StorageError::Rejected { status: 403 }));
+        assert!(matches!(
+            error,
+            StorageError::Rejected {
+                status: 403,
+                code: None
+            }
+        ));
         let text = error.to_string();
         assert!(
             text.contains("403") && text.contains("s3:ListBucket"),
@@ -483,11 +519,56 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn keeps_the_hint_for_an_access_denied_code() {
+        let text = http_fail(403, "<Error><Code>AccessDenied</Code></Error>").to_string();
+
+        assert!(text.contains("code AccessDenied"), "{text}");
+        assert!(text.contains("s3:ListBucket"), "{text}");
+    }
+
+    #[test]
+    fn drops_the_hint_for_another_403_code() {
+        let text = http_fail(403, "<Error><Code>SignatureDoesNotMatch</Code></Error>").to_string();
+
+        assert!(text.contains("SignatureDoesNotMatch"), "{text}");
+        assert!(!text.contains("s3:ListBucket"), "{text}");
+    }
+
+    #[test]
+    fn names_the_code_of_an_error_inside_a_200() {
+        let text = http_fail(200, "<Error><Code>InternalError</Code></Error>").to_string();
+
+        assert!(text.contains("HTTP 200, code InternalError"), "{text}");
+    }
+
+    #[test]
+    fn drops_a_code_that_is_not_plain_or_is_too_long() {
+        let spaced = http_fail(500, "<Code>has spaces</Code>");
+        let long = http_fail(500, &format!("<Code>{}</Code>", "a".repeat(65)));
+
+        assert!(matches!(spaced, StorageError::Rejected { code: None, .. }));
+        assert!(matches!(long, StorageError::Rejected { code: None, .. }));
+    }
+
+    #[test]
+    fn maps_a_request_build_error_to_failed() {
+        let error = http::Request::builder()
+            .uri("http://a b")
+            .body(())
+            .unwrap_err();
+
+        assert!(matches!(
+            StorageError::from(S3Error::Http(error)),
+            StorageError::Failed(_)
+        ));
+    }
+
+    #[test]
     fn maps_503_to_throttled() {
         let error = http_fail(503, "");
 
         assert!(matches!(error, StorageError::Throttled { status: 503 }));
-        assert!(error.is_retryable());
+        assert!(error.is_throttled());
     }
 
     #[test]
@@ -504,7 +585,7 @@ pub(crate) mod tests {
         )));
 
         assert!(matches!(error, StorageError::Unreachable(_)));
-        assert!(!error.is_retryable());
+        assert!(!error.is_throttled());
     }
 
     #[test]
@@ -545,17 +626,29 @@ pub(crate) mod tests {
         StallHead,
         /// Answers GET with `404 Not Found` and never answers HEAD.
         MissingStallHead,
+        /// Answers the requests of a multipart upload.
+        Multipart,
     }
 
     /// Starts a fake S3 on loopback and returns its endpoint.
     pub(crate) fn start_fake_s3(behavior: FakeS3) -> String {
+        start_recording_fake_s3(behavior).0
+    }
+
+    type RequestLog = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+
+    /// Like `start_fake_s3`, and also returns each request line the fake received.
+    fn start_recording_fake_s3(behavior: FakeS3) -> (String, RequestLog) {
         use std::io::{BufRead, BufReader, Write};
 
+        let requests = RequestLog::default();
+        let log = requests.clone();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let mut stream = stream.unwrap();
+                let requests = requests.clone();
                 std::thread::spawn(move || {
                     let mut reader = BufReader::new(stream.try_clone().unwrap());
                     let mut line = String::new();
@@ -573,6 +666,10 @@ pub(crate) mod tests {
                         line.clear();
                     }
                     let is_head = request_line.starts_with("HEAD ");
+                    requests
+                        .lock()
+                        .unwrap()
+                        .push(request_line.trim_end().to_owned());
                     match behavior {
                         FakeS3::Slow { chunks, gap } => {
                             let head =
@@ -602,6 +699,24 @@ pub(crate) mod tests {
                             let _ = stream
                                 .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
                         }
+                        FakeS3::Multipart => {
+                            let mut body = vec![0; content_length];
+                            let _ = std::io::Read::read_exact(&mut reader, &mut body);
+                            let response = if request_line.starts_with("DELETE ") {
+                                "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".to_owned()
+                            } else if request_line.starts_with("POST ")
+                                && request_line.contains("uploads")
+                            {
+                                let xml = "<InitiateMultipartUploadResult><Bucket>turbo</Bucket><Key>team/abc123</Key><UploadId>fake-upload</UploadId></InitiateMultipartUploadResult>";
+                                format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{xml}",
+                                    xml.len()
+                                )
+                            } else {
+                                "HTTP/1.1 200 OK\r\nETag: \"e\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()
+                            };
+                            let _ = stream.write_all(response.as_bytes());
+                        }
                         FakeS3::Accept => {
                             let mut body = vec![0; content_length];
                             let _ = std::io::Read::read_exact(&mut reader, &mut body);
@@ -613,7 +728,7 @@ pub(crate) mod tests {
                 });
             }
         });
-        endpoint
+        (endpoint, log)
     }
 
     /// A `Storage` on a fake S3 whose requests time out after `request`.
@@ -702,8 +817,36 @@ pub(crate) mod tests {
 
         let error = result.unwrap_err();
         assert!(matches!(error, StorageError::UploadBody(_)), "{error:?}");
-        assert!(error.to_string().contains("time limit"), "{error}");
-        assert!(!error.is_retryable());
+        assert!(error.to_string().contains("client sent no data"), "{error}");
+        assert!(!error.is_throttled());
+    }
+
+    #[tokio::test]
+    async fn stops_a_multipart_upload_when_the_client_stalls_and_aborts_it() {
+        const CHUNK_SIZE: usize = 8 * 1024 * 1024;
+        let (endpoint, requests) = start_recording_fake_s3(FakeS3::Multipart);
+        let storage = storage_for(endpoint, SHORT);
+        let body = stream::iter([Ok(tokio_util::bytes::Bytes::from(vec![
+            0u8;
+            CHUNK_SIZE + 1
+        ]))])
+        .chain(stream::pending());
+
+        let result = tokio::time::timeout(Duration::from_secs(10), upload(&storage, body))
+            .await
+            .expect("the upload should end within the time limit");
+
+        assert!(
+            matches!(result, Err(StorageError::UploadBody(_))),
+            "{result:?}"
+        );
+        let requests = requests.lock().unwrap();
+        assert!(
+            requests
+                .iter()
+                .any(|line| line.starts_with("DELETE ") && line.contains("uploadId=")),
+            "{requests:?}"
+        );
     }
 
     #[tokio::test]
