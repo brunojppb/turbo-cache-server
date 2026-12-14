@@ -31,12 +31,25 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Record the start time
+        id: t0
+        run: echo "at=$(date +%s)" >> "$GITHUB_OUTPUT"
       - name: Start a server that crashes
         id: start
         uses: ./
         continue-on-error: true
         env:
           PORT: notaport
+      - name: Require the start step to fail fast
+        env:
+          T0: ${{ steps.t0.outputs.at }}
+        run: |
+          elapsed=$(( $(date +%s) - T0 ))
+          echo "The start step took ${elapsed} seconds."
+          if [ "$elapsed" -ge 15 ]; then
+            echo "The start step must fail in less than 15 seconds."
+            exit 1
+          fi
       - name: Require the start step to fail
         if: steps.start.outcome != 'failure'
         run: |

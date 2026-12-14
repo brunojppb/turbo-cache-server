@@ -13,6 +13,7 @@ import {
   parsePid,
   readLogTail,
   saveState,
+  sleep,
 } from './util.mjs';
 
 const PATH = '/management/health';
@@ -102,6 +103,20 @@ test('checkHealth returns false at once for an already aborted signal', async (t
   const url = `http://127.0.0.1:${server.address().port}${PATH}`;
   const start = Date.now();
   assert.equal(await checkHealth(url, { signal: AbortSignal.abort() }), false);
+  assert.ok(Date.now() - start < 200);
+});
+
+test('sleep resolves early when the signal aborts', async () => {
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(), 50);
+  const start = Date.now();
+  await sleep(5000, controller.signal);
+  assert.ok(Date.now() - start < 500);
+});
+
+test('sleep resolves at once for an already aborted signal', async () => {
+  const start = Date.now();
+  await sleep(5000, AbortSignal.abort());
   assert.ok(Date.now() - start < 200);
 });
 

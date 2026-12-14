@@ -76,7 +76,7 @@ const pid = parsePid(getState(DECAY_PID_KEY));
 
 if (pid === null) {
   console.log(
-    `::warning::${DECAY_PID_KEY} state is missing or invalid. The server did not start, so there is nothing to stop.`,
+    `::warning::${DECAY_PID_KEY} state is missing or invalid. There is no server pid to stop.`,
   );
 } else {
   await stopServer(pid);
