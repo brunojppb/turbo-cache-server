@@ -150,7 +150,7 @@ impl Storage {
             None => settings
                 .s3_region
                 .parse()
-                .expect("AWS region should be present"),
+                .expect("Region::from_str maps unknown names to a custom region"),
         };
 
         let credentials = match (&settings.s3_access_key, &settings.s3_secret_key) {
