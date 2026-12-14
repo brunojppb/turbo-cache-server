@@ -1,6 +1,7 @@
 use tokio::io::AsyncRead;
 
 use crate::{
+    cache_metrics::{CacheMetrics, CacheOperation, CacheResult},
     domain::{ArtifactId, ArtifactMetadata},
     storage::{ArtifactStream, Storage, StorageError},
 };
@@ -8,11 +9,12 @@ use crate::{
 /// Coordinates the cache operations whose policy spans more than one S3 request.
 pub struct ArtifactCache {
     storage: Storage,
+    metrics: CacheMetrics,
 }
 
 impl ArtifactCache {
-    pub fn new(storage: Storage) -> Self {
-        Self { storage }
+    pub fn new(storage: Storage, metrics: CacheMetrics) -> Self {
+        Self { storage, metrics }
     }
 
     pub async fn put<R: AsyncRead + Unpin>(
@@ -21,11 +23,17 @@ impl ArtifactCache {
         reader: &mut R,
         metadata: &ArtifactMetadata,
     ) -> Result<(), StorageError> {
-        self.storage.put_file_stream(id, reader, metadata).await
+        let result = self.storage.put_file_stream(id, reader, metadata).await;
+        self.metrics
+            .record(CacheOperation::Put, CacheResult::of_store(&result));
+        result
     }
 
     pub async fn head(&self, id: &ArtifactId) -> Result<ArtifactMetadata, StorageError> {
-        self.storage.head_file(id).await
+        let result = self.storage.head_file(id).await;
+        self.metrics
+            .record(CacheOperation::Head, CacheResult::of_lookup(&result));
+        result
     }
 
     pub async fn get(
@@ -40,6 +48,8 @@ impl ArtifactCache {
                 ArtifactMetadata::default()
             }
         };
+        self.metrics
+            .record(CacheOperation::Get, CacheResult::of_lookup(&body));
         Ok((body?, metadata))
     }
 }

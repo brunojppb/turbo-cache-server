@@ -4,6 +4,7 @@ use openssl as _;
 pub mod app_settings;
 pub mod artifact_cache;
 pub mod auth;
+pub mod cache_metrics;
 pub mod domain;
 pub mod http_span;
 pub mod routes;
