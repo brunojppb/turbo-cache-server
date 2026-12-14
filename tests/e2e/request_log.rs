@@ -42,3 +42,43 @@ async fn logs_one_request_record_per_request() {
         "the actix access log must not write records"
     );
 }
+
+#[tokio::test]
+async fn root_span_bounds_client_values() {
+    let app = spawn_app(None).await;
+    let hash = unique_hash("bound-probe");
+    let long = |c: &str| c.repeat(1000);
+
+    let response = reqwest::Client::new()
+        .get(format!(
+            "{}/v8/artifacts/{}?slug=mock-team&probe=QMARKER",
+            app.address, hash
+        ))
+        .header("User-Agent", long("u"))
+        .header("X-Forwarded-Host", long("h"))
+        .header("X-Forwarded-For", long("f"))
+        .send()
+        .await
+        .expect("Failed to GET artifact");
+    assert_eq!(404, response.status().as_u16());
+
+    let lines = wait_for_log_line(&[END_MARKER, &hash], LOG_TIMEOUT).await;
+
+    let end_line = lines
+        .iter()
+        .find(|line| line.contains(END_MARKER) && line.contains(&hash))
+        .expect("no END record for the request");
+    assert!(end_line.contains(&format!("\"http.target\":\"/v8/artifacts/{hash}\"")));
+    assert!(end_line.contains("\"http.route\":\"/v8/artifacts/{hash}\""));
+    assert!(end_line.contains(&format!("\"http.user_agent\":\"{}\"", "u".repeat(256))));
+
+    for line in &lines {
+        assert!(!line.contains("QMARKER"), "query string reached the log");
+        for c in ["u", "h", "f"] {
+            assert!(
+                !line.contains(&c.repeat(257)),
+                "unbounded value reached the log"
+            );
+        }
+    }
+}
