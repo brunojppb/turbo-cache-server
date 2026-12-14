@@ -2,7 +2,7 @@ use decay::{
     app_settings::get_settings,
     telemetry::{get_telemetry_subscriber, init_telemetry_subscriber},
 };
-use dotenv::dotenv;
+use dotenvy::dotenv;
 use secrecy::SecretString;
 use std::net::TcpListener;
 use std::sync::LazyLock;
