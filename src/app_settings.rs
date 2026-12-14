@@ -108,6 +108,21 @@ fn read(lookup: &impl Fn(&str) -> Option<String>, name: &str) -> Option<String> 
     lookup(name).filter(|v| !v.trim().is_empty())
 }
 
+/// Parses a boolean setting. Accepts true, false, 1, 0, yes, no in any case.
+fn parse_bool(name: &'static str, raw: &str) -> Result<bool, SettingsError> {
+    let is_any = |words: &[&str]| words.iter().any(|w| raw.trim().eq_ignore_ascii_case(w));
+    if is_any(&["true", "1", "yes"]) {
+        Ok(true)
+    } else if is_any(&["false", "0", "no"]) {
+        Ok(false)
+    } else {
+        Err(SettingsError::Invalid {
+            name,
+            expected: "one of true, false, 1, 0, yes, no (any case)",
+        })
+    }
+}
+
 /// Builds the settings from a lookup function for env values.
 pub fn settings_from(
     lookup: impl Fn(&str) -> Option<String>,
@@ -137,6 +152,11 @@ pub fn settings_from(
         return Err(SettingsError::HalfSetS3Keys);
     }
 
+    let s3_use_path_style = match read(&lookup, "S3_USE_PATH_STYLE") {
+        None => false,
+        Some(v) => parse_bool("S3_USE_PATH_STYLE", &v)?,
+    };
+
     Ok(AppSettings {
         host: read(&lookup, "HOST").unwrap_or_else(|| "127.0.0.1".to_owned()),
         port,
@@ -147,8 +167,7 @@ pub fn settings_from(
         // Artifacts are scoped by the "TURBO_TEAM" name sent by Turborepo,
         // which becomes a folder inside this bucket.
         s3_bucket_name: read(&lookup, "S3_BUCKET_NAME").unwrap_or_else(|| "turbo".to_owned()),
-        s3_use_path_style: read(&lookup, "S3_USE_PATH_STYLE")
-            .is_some_and(|v| v == "true" || v == "1"),
+        s3_use_path_style,
         s3_server_side_encryption,
         turbo_token: secret("TURBO_TOKEN"),
     })
@@ -261,6 +280,68 @@ mod tests {
             .err()
             .unwrap();
         assert!(!e.to_string().contains("nope"));
+    }
+
+    #[test]
+    fn path_style_accepts_any_case() {
+        for v in ["TRUE", "True", "yes", "YES", "1"] {
+            let s = settings_from(env(&[("S3_USE_PATH_STYLE", v)])).unwrap();
+            assert!(s.s3_use_path_style, "{v}");
+        }
+        for v in ["FALSE", "no", "No", "0"] {
+            let s = settings_from(env(&[("S3_USE_PATH_STYLE", v)])).unwrap();
+            assert!(!s.s3_use_path_style, "{v}");
+        }
+    }
+
+    #[test]
+    fn invalid_path_style_is_an_error() {
+        let e = settings_from(env(&[("S3_USE_PATH_STYLE", "maybe")]))
+            .err()
+            .unwrap();
+        assert!(matches!(
+            e,
+            SettingsError::Invalid {
+                name: "S3_USE_PATH_STYLE",
+                ..
+            }
+        ));
+        assert!(e.to_string().contains("S3_USE_PATH_STYLE"));
+    }
+
+    #[test]
+    fn invalid_port_is_an_error() {
+        let e = settings_from(env(&[("PORT", "abc")])).err().unwrap();
+        assert!(matches!(e, SettingsError::Invalid { name: "PORT", .. }));
+    }
+
+    #[test]
+    fn out_of_range_port_is_an_error() {
+        let e = settings_from(env(&[("PORT", "70000")])).err().unwrap();
+        assert!(matches!(e, SettingsError::Invalid { name: "PORT", .. }));
+    }
+
+    #[test]
+    fn invalid_encryption_is_an_error() {
+        let e = settings_from(env(&[("S3_SERVER_SIDE_ENCRYPTION", "des")]))
+            .err()
+            .unwrap();
+        assert!(matches!(
+            e,
+            SettingsError::Invalid {
+                name: "S3_SERVER_SIDE_ENCRYPTION",
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn errors_do_not_echo_the_value() {
+        let e = settings_from(env(&[("PORT", "leaked-secret-value")]))
+            .err()
+            .unwrap();
+        assert!(!e.to_string().contains("leaked-secret-value"));
+        assert!(!format!("{e:?}").contains("leaked-secret-value"));
     }
 
     #[test]
