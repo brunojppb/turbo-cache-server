@@ -23,6 +23,7 @@ jobs:
       - run: python3 .github/scripts/test-check-rust-version.py
       - run: python3 .github/scripts/check-rust-version.py
       - run: python3 .github/scripts/test-release-channel.py
+      - run: python3 .github/scripts/test-require-new-tag.py
 
   advisories:
     runs-on: ubuntu-latest

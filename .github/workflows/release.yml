@@ -28,18 +28,7 @@ jobs:
       - name: Refuse an existing tag
         env:
           RELEASE_VERSION: ${{ inputs.semver }}
-        run: |
-          set +e
-          git ls-remote --exit-code --tags origin "refs/tags/$RELEASE_VERSION"
-          status=$?
-          set -e
-          if [ "$status" -eq 0 ]; then
-            echo "::error::Tag $RELEASE_VERSION already exists"
-            exit 1
-          fi
-          if [ "$status" -ne 2 ]; then
-            exit "$status"
-          fi
+        run: .github/scripts/require-new-tag.sh "$RELEASE_VERSION"
       - name: Verify main branch
         if: github.ref != 'refs/heads/main'
         run: |
@@ -105,6 +94,11 @@ jobs:
           mkdir -p release-image/linux/{amd64,arm64}
           cp action/decay-x64 release-image/linux/amd64/decay
           cp action/decay-arm64 release-image/linux/arm64/decay
+
+      - name: Refuse an existing tag
+        env:
+          RELEASE_VERSION: ${{ inputs.semver }}
+        run: .github/scripts/require-new-tag.sh "$RELEASE_VERSION"
 
       - name: Package and push Docker image (no compilation)
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
