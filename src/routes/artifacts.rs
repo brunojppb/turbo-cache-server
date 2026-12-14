@@ -28,6 +28,9 @@ const ARTIFACT_TAG_HEADER: &str = "x-artifact-tag";
 /// See: https://turborepo.dev/api/remote-cache-spec
 const ARTIFACT_DURATION_HEADER: &str = "x-artifact-duration";
 
+/// Turborepo OpenAPI `x-artifact-tag` maxLength.
+const MAX_ARTIFACT_TAG_BYTES: usize = 600;
+
 /// Reads the artifact headers from an upload request.
 fn metadata_from_request(req: &HttpRequest) -> ArtifactMetadata {
     let header = |name: &str| {
@@ -123,6 +126,14 @@ pub async fn put_file(
         None => return HttpResponse::BadRequest().finish(),
     };
 
+    // Raw header bytes, so a non-UTF-8 tag is bounded too.
+    if let Some(tag) = req.headers().get(ARTIFACT_TAG_HEADER)
+        && tag.len() > MAX_ARTIFACT_TAG_BYTES
+    {
+        tracing::debug!(length = tag.len(), "Rejecting oversized x-artifact-tag");
+        return HttpResponse::BadRequest().finish();
+    }
+
     let metadata = metadata_from_request(&req);
 
     let io_stream = body.map(|chunk| chunk.map_err(std::io::Error::other));
@@ -178,19 +189,21 @@ pub async fn get_file(req: HttpRequest, cache: Data<ArtifactCache>) -> impl Resp
     builder.streaming(stream)
 }
 
-fn extract_team_from_req(req: &HttpRequest) -> String {
-    let query_string = Query::<HashMap<String, String>>::from_query(req.query_string()).unwrap();
-    let default_team_name = "no_team".to_owned();
-    query_string
-        .get("slug")
-        .or_else(|| query_string.get("teamId"))
-        .unwrap_or(&default_team_name)
-        .to_string()
+/// Picks the team from the query. `None` when the query does not parse.
+fn extract_team_from_req(req: &HttpRequest) -> Option<String> {
+    let query = Query::<HashMap<String, String>>::from_query(req.query_string()).ok()?;
+    let non_empty = |key: &str| query.get(key).filter(|value| !value.is_empty());
+    Some(
+        non_empty("slug")
+            .or_else(|| non_empty("teamId"))
+            .cloned()
+            .unwrap_or_else(|| "no_team".to_owned()),
+    )
 }
 
 fn artifact_id_from_request(req: &HttpRequest) -> Option<ArtifactId> {
     let hash = req.match_info().get("hash")?.to_owned();
-    ArtifactId::new(extract_team_from_req(req), hash)
+    ArtifactId::new(extract_team_from_req(req)?, hash)
 }
 
 const DUMMY_CACHE_STATUS: CacheStatus = CacheStatus { status: "enabled" };
@@ -235,6 +248,24 @@ mod tests {
 
         assert_eq!(artifact_id_from_request(&team_id).unwrap().team, "chosen");
         assert_eq!(artifact_id_from_request(&no_team).unwrap().team, "no_team");
+    }
+
+    #[test]
+    fn skips_an_empty_slug() {
+        let req = TestRequest::with_uri("/v8/artifacts/abc123?slug=&teamId=team_x")
+            .param("hash", "abc123")
+            .to_http_request();
+
+        assert_eq!(extract_team_from_req(&req), Some("team_x".to_owned()));
+    }
+
+    #[test]
+    fn uses_the_default_team_when_both_are_empty() {
+        let req = TestRequest::with_uri("/v8/artifacts/abc123?slug=&teamId=")
+            .param("hash", "abc123")
+            .to_http_request();
+
+        assert_eq!(extract_team_from_req(&req), Some("no_team".to_owned()));
     }
 
     #[test]

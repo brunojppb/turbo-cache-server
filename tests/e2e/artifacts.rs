@@ -750,7 +750,6 @@ async fn rejects_a_team_that_would_leave_its_namespace() {
         "..%2Fother-bucket",
         "..",
         ".",
-        "",
         "a%2Fb",
         "a%5Cb",
         "..%5Cother",
@@ -815,4 +814,62 @@ async fn rejects_an_invalid_team_before_storage() {
 #[tokio::test]
 async fn rejects_an_overlong_hash_before_storage() {
     assert_invalid_id_never_reaches_storage("my-team", &"a".repeat(129)).await;
+}
+
+#[tokio::test]
+async fn rejects_a_tag_longer_than_600_bytes() {
+    let app = spawn_app(None).await;
+    let file_mock = TurboArtifactFileMock::new();
+
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(201))
+        .expect(0)
+        .mount(&app.storage_server)
+        .await;
+
+    let response = reqwest::Client::new()
+        .put(format!(
+            "{}/v8/artifacts/{}?slug={}",
+            app.address, file_mock.file_hash, file_mock.team
+        ))
+        .header("x-artifact-tag", "a".repeat(601))
+        .body(file_mock.file_bytes.clone())
+        .send()
+        .await
+        .expect("Failed to PUT artifact");
+
+    assert_eq!(response.status(), 400);
+    app.storage_server.verify().await;
+}
+
+#[tokio::test]
+async fn accepts_a_tag_of_600_bytes() {
+    let app = spawn_app(None).await;
+    let file_mock = TurboArtifactFileMock::new();
+    let tag = "a".repeat(600);
+
+    Mock::given(path(format!(
+        "/{}/{}/{}",
+        app.bucket_name, file_mock.team, file_mock.file_hash
+    )))
+    .and(method("PUT"))
+    .and(header("x-amz-meta-x-artifact-tag", tag.as_str()))
+    .respond_with(ResponseTemplate::new(201))
+    .expect(1)
+    .mount(&app.storage_server)
+    .await;
+
+    let response = reqwest::Client::new()
+        .put(format!(
+            "{}/v8/artifacts/{}?slug={}",
+            app.address, file_mock.file_hash, file_mock.team
+        ))
+        .header("x-artifact-tag", tag.as_str())
+        .body(file_mock.file_bytes.clone())
+        .send()
+        .await
+        .expect("Failed to PUT artifact");
+
+    assert_eq!(response.status(), 201);
+    app.storage_server.verify().await;
 }
