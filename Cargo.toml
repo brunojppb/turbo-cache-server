@@ -61,6 +61,7 @@ subtle = "2"
 dotenvy = "0.15"
 
 [dev-dependencies]
+opentelemetry_sdk = { version = "0.33", features = ["testing"] }
 pretty_assertions = "1.4.1"
 reqwest = "0.13"
 url = "2"

@@ -1,5 +1,6 @@
 use std::net::TcpListener;
 use std::sync::Arc;
+use std::time::Duration;
 
 use decay::{
     app_settings::get_settings,
@@ -19,7 +20,7 @@ async fn main() -> Result<(), std::io::Error> {
 
     // Initialise our logger and telemetry stack
     // for entire lifecycle of our web server
-    let subscriber = get_telemetry_subscriber(
+    let (subscriber, providers) = get_telemetry_subscriber(
         PKG_NAME,
         Arc::clone(&service_name),
         PKG_VERSION,
@@ -44,5 +45,10 @@ async fn main() -> Result<(), std::io::Error> {
     let address = format!("{}:{}", app_settings.host, app_settings.port);
     let listener = TcpListener::bind(address)?;
 
-    decay::startup::run(listener, app_settings)?.await
+    let result = decay::startup::run(listener, app_settings)?.await;
+
+    if let Some(providers) = providers {
+        providers.shutdown(Duration::from_secs(5)).await;
+    }
+    result
 }

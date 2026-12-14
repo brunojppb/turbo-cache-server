@@ -6,8 +6,11 @@ use opentelemetry::{KeyValue, trace::TracerProvider};
 use opentelemetry_otlp::{
     ExporterBuildError, MetricExporter, Protocol, SpanExporter, WithExportConfig,
 };
+use opentelemetry_sdk::metrics::exporter::PushMetricExporter;
 use opentelemetry_sdk::metrics::{SdkMeterProvider, periodic_reader_with_async_runtime};
-use opentelemetry_sdk::trace::{RandomIdGenerator, Sampler, span_processor_with_async_runtime};
+use opentelemetry_sdk::trace::{
+    RandomIdGenerator, Sampler, SdkTracerProvider, span_processor_with_async_runtime,
+};
 use opentelemetry_sdk::{Resource, runtime};
 use opentelemetry_semantic_conventions::resource::{SERVICE_NAME, SERVICE_VERSION};
 use sysinfo::{Pid, ProcessRefreshKind, System};
@@ -24,9 +27,11 @@ use tracing_subscriber::{
 /// Check if the OpenTelemetry SDK is disabled via the OTEL_SDK_DISABLED environment variable.
 /// This follows the OpenTelemetry specification for disabling the SDK.
 fn is_otel_disabled() -> bool {
-    env::var("OTEL_SDK_DISABLED")
-        .map(|v| v.eq_ignore_ascii_case("true"))
-        .unwrap_or(false)
+    otel_disabled(env::var("OTEL_SDK_DISABLED").ok().as_deref())
+}
+
+fn otel_disabled(value: Option<&str>) -> bool {
+    value.is_some_and(|v| v.eq_ignore_ascii_case("true"))
 }
 
 /// Resolve the service name reported to OpenTelemetry.
@@ -111,13 +116,78 @@ pub fn build_metric_exporter() -> Result<MetricExporter, ExporterBuildError> {
     }
 }
 
+/// Owns the tracer and meter providers so the server can flush them on exit.
+pub struct TelemetryProviders {
+    tracer: SdkTracerProvider,
+    meter: SdkMeterProvider,
+}
+
+impl TelemetryProviders {
+    /// Export pending spans and metrics, then stop both providers.
+    /// Gives up after the timeout.
+    pub async fn shutdown(self, timeout: Duration) {
+        // The SDK calls block the thread, and the meter ignores its own timeout.
+        let work = tokio::task::spawn_blocking(move || {
+            if let Err(error) = self.tracer.shutdown() {
+                tracing::warn!(%error, "Tracer provider shutdown failed");
+            }
+            if let Err(error) = self.meter.shutdown() {
+                tracing::warn!(%error, "Meter provider shutdown failed");
+            }
+        });
+        match tokio::time::timeout(timeout, work).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => tracing::warn!(%error, "Telemetry shutdown task failed"),
+            Err(_) => tracing::warn!(?timeout, "Telemetry shutdown timed out"),
+        }
+    }
+}
+
+/// Build the tracer and meter providers around the given exporters.
+fn build_providers(
+    span_exporter: impl opentelemetry_sdk::trace::SpanExporter + 'static,
+    metric_exporter: impl PushMetricExporter,
+    service_name: &Arc<str>,
+    version: &str,
+) -> TelemetryProviders {
+    let batch_processor = span_processor_with_async_runtime::BatchSpanProcessor::builder(
+        span_exporter,
+        runtime::Tokio,
+    )
+    .build();
+
+    let periodic_reader = periodic_reader_with_async_runtime::PeriodicReader::builder(
+        metric_exporter,
+        runtime::Tokio,
+    )
+    .with_interval(Duration::from_secs(2))
+    .build();
+
+    let tracer = SdkTracerProvider::builder()
+        .with_span_processor(batch_processor)
+        .with_sampler(Sampler::AlwaysOn)
+        .with_id_generator(RandomIdGenerator::default())
+        .with_max_events_per_span(64)
+        .with_max_attributes_per_span(16)
+        .with_resource(get_resource(service_name, version))
+        .build();
+
+    let meter = SdkMeterProvider::builder()
+        .with_reader(periodic_reader)
+        .with_resource(get_resource(service_name, version))
+        .build();
+
+    TelemetryProviders { tracer, meter }
+}
+
+/// Returns the providers too, or `None` when the SDK is disabled.
 pub fn get_telemetry_subscriber<Sink>(
     name: &'static str,
     service_name: Arc<str>,
     version: &'static str,
     env_filter: String,
     sink: Sink,
-) -> impl Subscriber + Send + Sync
+) -> (impl Subscriber + Send + Sync, Option<TelemetryProviders>)
 where
     Sink: for<'a> MakeWriter<'a> + Send + Sync + 'static,
 {
@@ -135,52 +205,26 @@ where
         Err(_) => None,
     };
 
-    let maybe_otel_layer = if is_otel_disabled() {
+    let providers = if is_otel_disabled() {
         None
     } else {
         let span_exporter = build_span_exporter().expect("Could not create tracer");
-
-        let batch_processor = span_processor_with_async_runtime::BatchSpanProcessor::builder(
-            span_exporter,
-            runtime::Tokio,
-        )
-        .build();
-
         let metrics_exporter = build_metric_exporter().expect("could not create Metrics exporter");
-
-        let periodic_reader = periodic_reader_with_async_runtime::PeriodicReader::builder(
-            metrics_exporter,
-            runtime::Tokio,
-        )
-        .with_interval(Duration::from_secs(2))
-        .build();
-
-        let tracer = opentelemetry_sdk::trace::SdkTracerProvider::builder()
-            .with_span_processor(batch_processor)
-            .with_sampler(Sampler::AlwaysOn)
-            .with_id_generator(RandomIdGenerator::default())
-            .with_max_events_per_span(64)
-            .with_max_attributes_per_span(16)
-            .with_resource(get_resource(&service_name, version))
-            .build()
-            .tracer(name);
-
-        let meter_provider = SdkMeterProvider::builder()
-            .with_reader(periodic_reader)
-            .with_resource(get_resource(&service_name, version))
-            .build();
-
-        opentelemetry::global::set_meter_provider(meter_provider);
-
-        Some(OpenTelemetryLayer::new(tracer))
+        let providers = build_providers(span_exporter, metrics_exporter, &service_name, version);
+        opentelemetry::global::set_meter_provider(providers.meter.clone());
+        Some(providers)
     };
+    let maybe_otel_layer = providers
+        .as_ref()
+        .map(|p| OpenTelemetryLayer::new(p.tracer.tracer(name)));
 
-    tracing_subscriber::registry()
+    let subscriber = tracing_subscriber::registry()
         .with(maybe_otel_layer)
         .with(env_filter)
         .with(JsonStorageLayer)
         .with(formatting_layer)
-        .with(maybe_file_layer)
+        .with(maybe_file_layer);
+    (subscriber, providers)
 }
 
 /// Generate a resource with all the common markers for our traces and metrics
@@ -314,8 +358,85 @@ pub fn init_system_metrics(
 
 #[cfg(test)]
 mod tests {
-    use super::{OtlpProtocol, resolve_service_name, select_protocol};
+    use super::{
+        OtlpProtocol, build_providers, otel_disabled, resolve_service_name, select_protocol,
+    };
+    use opentelemetry::trace::{Tracer, TracerProvider};
     use opentelemetry_otlp::{MetricExporter, Protocol, SpanExporter, WithExportConfig};
+    use opentelemetry_sdk::error::OTelSdkResult;
+    use opentelemetry_sdk::metrics::InMemoryMetricExporter;
+    use opentelemetry_sdk::trace::{SpanData, SpanExporter as SdkSpanExporter};
+    use std::{
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
+
+    /// Keeps spans after shutdown. InMemorySpanExporter clears them on shutdown.
+    #[derive(Clone, Debug, Default)]
+    struct RecordingExporter(Arc<Mutex<Vec<SpanData>>>);
+
+    impl RecordingExporter {
+        fn count(&self) -> usize {
+            self.0.lock().unwrap().len()
+        }
+    }
+
+    impl SdkSpanExporter for RecordingExporter {
+        async fn export(&self, batch: Vec<SpanData>) -> OTelSdkResult {
+            self.0.lock().unwrap().extend(batch);
+            Ok(())
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn shutdown_exports_pending_spans() {
+        let exporter = RecordingExporter::default();
+        let providers = build_providers(
+            exporter.clone(),
+            InMemoryMetricExporter::default(),
+            &Arc::from("test"),
+            "0.0.0",
+        );
+        providers.tracer.tracer("test").start("pending");
+        assert_eq!(exporter.count(), 0);
+
+        providers.shutdown(Duration::from_secs(5)).await;
+
+        assert_eq!(exporter.count(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn shutdown_returns_when_collector_is_unreachable() {
+        let span_exporter = SpanExporter::builder()
+            .with_tonic()
+            .with_endpoint("http://127.0.0.1:1")
+            .build()
+            .unwrap();
+        let metric_exporter = MetricExporter::builder()
+            .with_tonic()
+            .with_endpoint("http://127.0.0.1:1")
+            .build()
+            .unwrap();
+        let providers =
+            build_providers(span_exporter, metric_exporter, &Arc::from("test"), "0.0.0");
+        providers.tracer.tracer("test").start("unsent");
+
+        let done = tokio::time::timeout(
+            Duration::from_secs(10),
+            providers.shutdown(Duration::from_secs(3)),
+        )
+        .await;
+
+        assert!(done.is_ok());
+    }
+
+    #[test]
+    fn disabled_sdk_yields_no_providers() {
+        assert!(otel_disabled(Some("true")));
+        assert!(otel_disabled(Some("TRUE")));
+        assert!(!otel_disabled(Some("false")));
+        assert!(!otel_disabled(None));
+    }
 
     #[test]
     fn protocol_defaults_to_grpc() {
