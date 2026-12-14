@@ -363,13 +363,19 @@ Create a JSON file named `lifecycle.json` with the following content:
   "Rules": [
     {
       "Status": "Enabled",
+      "Filter": {},
       "Expiration": {
         "Days": 30
+      },
+      "AbortIncompleteMultipartUpload": {
+        "DaysAfterInitiation": 1
       }
     }
   ]
 }
 ```
+
+The server streams large uploads to S3 in parts. A failed upload can leave parts in the bucket if the abort request also fails. S3 bills for these parts until the `AbortIncompleteMultipartUpload` rule removes them.
 
 Then apply the lifecycle configuration to your bucket:
 
