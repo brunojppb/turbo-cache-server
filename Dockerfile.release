@@ -1,13 +1,14 @@
 # Runtime assembly only. Context: linux/{amd64,arm64}/decay from this run's artifacts.
 # Build the certificate stage on the host; no target emulation is needed.
 FROM --platform=$BUILDPLATFORM alpine:3.25.0 AS certificates
-RUN apk add --no-cache ca-certificates
+RUN apk add --no-cache ca-certificates && mkdir /logs
 
 FROM scratch
 WORKDIR /app
 ARG TARGETARCH
 COPY --chmod=755 linux/${TARGETARCH}/decay /usr/bin/decay
 COPY --from=certificates /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+COPY --from=certificates --chown=65532:65532 /logs /logs
 ENV HOST="0.0.0.0"
 USER 65532:65532
 CMD ["/usr/bin/decay"]
