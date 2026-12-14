@@ -4,8 +4,10 @@ use decay::{
 };
 use dotenv::dotenv;
 use secrecy::SecretString;
+use std::io::Write;
 use std::net::TcpListener;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use wiremock::MockServer;
 
@@ -59,31 +61,64 @@ pub async fn spawn_app(config: Option<TestAppConfig>) -> TestApp {
     }
 }
 
+static LOG_BUFFER: LazyLock<Arc<Mutex<Vec<u8>>>> = LazyLock::new(Default::default);
+
+/// Appends log output to the shared buffer, and echoes it when `TEST_LOG` is set.
+struct BufferWriter;
+
+impl Write for BufferWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        LOG_BUFFER.lock().unwrap().extend_from_slice(buf);
+        if std::env::var("TEST_LOG").is_ok() {
+            std::io::stdout().write_all(buf)?;
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 static TRACING: LazyLock<()> = LazyLock::new(|| {
     let subscriber_name = "test";
     let version = "0.0.0";
     let filter_level = String::from("debug");
 
-    if std::env::var("TEST_LOG").is_ok() {
-        let subscriber = get_telemetry_subscriber(
-            subscriber_name,
-            subscriber_name.into(),
-            version,
-            filter_level,
-            std::io::stdout,
-        );
-        init_telemetry_subscriber(subscriber);
-    } else {
-        let subscriber = get_telemetry_subscriber(
-            subscriber_name,
-            subscriber_name.into(),
-            version,
-            filter_level,
-            std::io::sink,
-        );
-        init_telemetry_subscriber(subscriber);
-    }
+    let subscriber = get_telemetry_subscriber(
+        subscriber_name,
+        subscriber_name.into(),
+        version,
+        filter_level,
+        || BufferWriter,
+    );
+    init_telemetry_subscriber(subscriber);
 });
+
+/// Every log line written so far, one JSON record per line.
+pub fn captured_log_lines() -> Vec<String> {
+    let bytes = LOG_BUFFER.lock().unwrap().clone();
+    String::from_utf8_lossy(&bytes)
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Polls until one log line contains every needle or the timeout passes.
+/// Returns all captured lines.
+pub async fn wait_for_log_line(needles: &[&str], timeout: Duration) -> Vec<String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let lines = captured_log_lines();
+        let found = lines
+            .iter()
+            .any(|line| needles.iter().all(|needle| line.contains(needle)));
+        if found || Instant::now() >= deadline {
+            return lines;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
 
 /// Helper mock for simulating arbitrary artifacts being
 /// uploaded from Turborepo to our cache server

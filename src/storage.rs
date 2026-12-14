@@ -188,7 +188,7 @@ impl Storage {
     }
 
     /// Streams the file from the S3 bucket
-    #[tracing::instrument(name = "get S3 file", skip(id))]
+    #[tracing::instrument(name = "get S3 file", skip(self, id))]
     pub async fn get_file(&self, id: &ArtifactId) -> Result<ArtifactStream, StorageError> {
         let idle = self.timeouts.stream_idle;
         let file =
@@ -204,7 +204,7 @@ impl Storage {
 
     /// Returns the user metadata stored on the S3 object, or reports that the
     /// object is missing.
-    #[tracing::instrument(name = "head S3 file", skip(id))]
+    #[tracing::instrument(name = "head S3 file", skip(self, id))]
     pub async fn head_file(&self, id: &ArtifactId) -> Result<ArtifactMetadata, StorageError> {
         let (head_result, _status) = self.bucket.head_object(object_path(id)).await?;
         Ok(metadata_from_storage(
@@ -215,7 +215,7 @@ impl Storage {
     /// Streams the given data to the S3 bucket under the given path.
     /// Each metadata key-value pair is persisted as S3 user metadata
     /// (x-amz-meta-*) so it can be retrieved on subsequent HEADs.
-    #[tracing::instrument(name = "put S3 file stream", skip(id, reader, metadata))]
+    #[tracing::instrument(name = "put S3 file stream", skip(self, id, reader, metadata))]
     pub async fn put_file_stream<R>(
         &self,
         id: &ArtifactId,

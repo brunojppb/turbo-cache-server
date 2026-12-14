@@ -1,9 +1,4 @@
-use actix_web::{
-    App, HttpServer,
-    dev::Server,
-    middleware::{Logger, from_fn},
-    web,
-};
+use actix_web::{App, HttpServer, dev::Server, middleware::from_fn, web};
 use std::net::TcpListener;
 
 use tracing_actix_web::TracingLogger;
@@ -38,10 +33,8 @@ pub fn run(listener: TcpListener, app_settings: AppSettings) -> Result<Server, s
             .wrap(from_fn(validate_turbo_token));
 
         App::new()
-            .wrap(Logger::default())
-            // Registered after Logger so it runs outermost: the "HTTP request"
-            // root span wraps the whole request and all handler/storage spans
-            // nest under it.
+            // The "HTTP request" root span wraps the whole request, so handler
+            // and storage spans nest under it.
             .wrap(TracingLogger::<DecayRootSpanBuilder>::new())
             .route(HEALTH_CHECK_PATH, web::get().to(health_check))
             .service(artifacts_scope)
