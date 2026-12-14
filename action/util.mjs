@@ -45,12 +45,31 @@ export function getState(key) {
  * @param {string} value
  */
 export function saveState(key, value) {
-  const state = `${key}=${value}`;
+  // A newline in the value would inject a second state entry.
+  if (typeof value !== "string" || /[\r\n]/.test(value)) {
+    throw new Error(`State value for ${key} must be a single-line string`);
+  }
+  const state = `${key}=${value}\n`;
   const stateFilePath = process.env.GITHUB_STATE;
   if (typeof stateFilePath !== "string") {
     throw new Error("GITHUB_STATE file not available");
   }
   fs.appendFileSync(stateFilePath, state);
+}
+
+/**
+ * Parse a saved process ID.
+ * Returns null unless the value is a positive integer written in digits.
+ * A zero or negative pid would signal a process group.
+ * @param {string | undefined} value
+ * @returns {number | null}
+ */
+export function parsePid(value) {
+  if (typeof value !== "string" || !/^[0-9]+$/.test(value)) {
+    return null;
+  }
+  const pid = Number(value);
+  return Number.isSafeInteger(pid) && pid > 0 ? pid : null;
 }
 
 /**
@@ -71,46 +90,114 @@ export function isProcessRunning(pid) {
 }
 
 /**
- * Sleep for the given time in milliseconds
+ * Sleep for the given time in milliseconds.
+ * Resolves early when the signal aborts.
  * @param {number} timeInMills
+ * @param {AbortSignal} [signal]
  */
-export function sleep(timeInMills) {
-  return new Promise((resolve) => setTimeout(resolve, timeInMills));
+export function sleep(timeInMills, signal) {
+  return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve();
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, timeInMills);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 /**
- * Check if the server is healthy by polling the health endpoint
- * @param {string} host - The host to check
- * @param {string} port - The port to check
- * @param {number} retries - Maximum number of retry attempts
+ * Build the health check URL for a server host and port.
+ * Wildcard and empty hosts map to loopback. IPv6 hosts get brackets.
+ * @param {string | undefined} host
+ * @param {string | number} port
+ * @returns {string}
+ */
+export function healthUrl(host, port) {
+  let target = (host ?? "").replace(/^\[|\]$/g, "");
+  if (target === "" || target === "0.0.0.0") {
+    target = "127.0.0.1";
+  } else if (target === "::") {
+    target = "::1";
+  }
+  if (target.includes(":")) {
+    target = `[${target}]`;
+  }
+  return `http://${target}:${port}/management/health`;
+}
+
+/**
+ * Check if the server is healthy by polling the health endpoint.
+ * Returns false at once when the signal aborts.
+ * @param {string} url - The health check URL
+ * @param {{ retries?: number, signal?: AbortSignal }} [options]
  * @returns {Promise<boolean>} true if health check passes, false otherwise
  */
-export async function checkHealth(host, port, retries = 20) {
-  const url = `http://${host}:${port}/management/health`;
+export async function checkHealth(url, { retries = 20, signal } = {}) {
   let attempt = 0;
   let backoff = 100; // Start with 100ms
 
   while (attempt < retries) {
+    if (signal?.aborted) {
+      return false;
+    }
     try {
+      const timeout = AbortSignal.timeout(2000); // 2s timeout per request
       const response = await fetch(url, {
         method: "GET",
-        signal: AbortSignal.timeout(2000), // 2s timeout per request
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       });
 
       if (response.ok) {
         return true;
       }
     } catch (error) {
-      // Connection refused, timeout, etc - server not ready yet
-      // Continue to next attempt
+      // Connection refused, timeout, abort - try again unless aborted
     }
 
-    await sleep(backoff);
+    await sleep(backoff, signal);
     backoff = Math.min(backoff * 2, 2000); // Cap at 2s
     attempt++;
   }
 
   return false;
+}
+
+export const MAX_LOG_BYTES = 1024 * 1024;
+
+/**
+ * Read the last bytes of a log file.
+ * Returns null when the file does not exist.
+ * @param {string} file
+ * @param {number} [maxBytes]
+ * @returns {{ text: string, truncated: boolean } | null}
+ */
+export function readLogTail(file, maxBytes = MAX_LOG_BYTES) {
+  let fd;
+  try {
+    fd = fs.openSync(file, "r");
+  } catch (error) {
+    if (error.code === "ENOENT") {
+      return null;
+    }
+    throw error;
+  }
+  try {
+    const { size } = fs.fstatSync(fd);
+    const length = Math.min(size, maxBytes);
+    const buffer = Buffer.alloc(length);
+    fs.readSync(fd, buffer, 0, length, size - length);
+    return { text: buffer.toString("utf-8"), truncated: size > maxBytes };
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 export function colorString(color, msg) {
