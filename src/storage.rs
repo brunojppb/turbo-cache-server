@@ -85,15 +85,35 @@ pub(crate) fn metadata_to_storage(metadata: &ArtifactMetadata) -> HashMap<String
 pub enum StorageError {
     /// The bucket answered, but holds no object under that path.
     NotFound,
-    /// The bucket could not be reached, or rejected the request.
+    /// S3 asked the server to slow down: HTTP 503, or a SlowDown error code.
+    Throttled { status: u16 },
+    /// S3 answered with an HTTP error status other than 404 and throttling.
+    Rejected { status: u16 },
+    /// The request did not reach S3, or S3 did not answer in time.
     Unreachable(S3Error),
+    /// Any other failure inside the S3 client (signing, parsing a response).
+    Failed(S3Error),
+}
+
+impl StorageError {
+    /// Tells whether the same request can succeed on a later try.
+    pub fn is_retryable(&self) -> bool {
+        matches!(self, Self::Throttled { .. })
+    }
 }
 
 impl fmt::Display for StorageError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotFound => write!(f, "no such object in the bucket"),
-            Self::Unreachable(error) => write!(f, "S3 request failed: {error}"),
+            Self::Throttled { status } => write!(f, "S3 asked to slow down (HTTP {status})"),
+            Self::Rejected { status: 403 } => write!(
+                f,
+                "S3 denied access (HTTP 403); check that the credentials allow s3:GetObject, s3:PutObject and s3:ListBucket on the bucket"
+            ),
+            Self::Rejected { status } => write!(f, "S3 rejected the request (HTTP {status})"),
+            Self::Unreachable(error) => write!(f, "S3 could not be reached: {error}"),
+            Self::Failed(error) => write!(f, "S3 request failed: {error}"),
         }
     }
 }
@@ -102,7 +122,8 @@ impl std::error::Error for StorageError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::NotFound => None,
-            Self::Unreachable(error) => Some(error),
+            Self::Throttled { .. } | Self::Rejected { .. } => None,
+            Self::Unreachable(error) | Self::Failed(error) => Some(error),
         }
     }
 }
@@ -111,7 +132,16 @@ impl From<S3Error> for StorageError {
     fn from(error: S3Error) -> Self {
         match error {
             S3Error::HttpFailWithBody(404, _) => Self::NotFound,
-            other => Self::Unreachable(other),
+            S3Error::HttpFailWithBody(status, body)
+                if status == 503 || body.contains("<Code>SlowDown</Code>") =>
+            {
+                Self::Throttled { status }
+            }
+            S3Error::HttpFailWithBody(status, _) => Self::Rejected { status },
+            error @ (S3Error::Io(_) | S3Error::Reqwest(_) | S3Error::Http(_)) => {
+                Self::Unreachable(error)
+            }
+            other => Self::Failed(other),
         }
     }
 }
@@ -367,6 +397,61 @@ mod tests {
         assert_eq!(metadata_from_storage(stored).duration, None);
     }
 
+    fn http_fail(status: u16, body: &str) -> StorageError {
+        StorageError::from(S3Error::HttpFailWithBody(status, body.to_owned()))
+    }
+
+    #[test]
+    fn maps_404_to_not_found() {
+        assert!(matches!(http_fail(404, ""), StorageError::NotFound));
+    }
+
+    #[test]
+    fn maps_403_to_rejected_with_an_iam_hint() {
+        let error = http_fail(403, "");
+
+        assert!(matches!(error, StorageError::Rejected { status: 403 }));
+        let text = error.to_string();
+        assert!(
+            text.contains("403") && text.contains("s3:ListBucket"),
+            "{text}"
+        );
+        assert!(!text.contains("could not be reached"), "{text}");
+    }
+
+    #[test]
+    fn maps_503_to_throttled() {
+        let error = http_fail(503, "");
+
+        assert!(matches!(error, StorageError::Throttled { status: 503 }));
+        assert!(error.is_retryable());
+    }
+
+    #[test]
+    fn maps_a_slow_down_code_to_throttled() {
+        let error = http_fail(200, "<Error><Code>SlowDown</Code></Error>");
+
+        assert!(matches!(error, StorageError::Throttled { status: 200 }));
+    }
+
+    #[test]
+    fn maps_a_transport_error_to_unreachable() {
+        let error = StorageError::from(S3Error::Io(io::Error::from(
+            io::ErrorKind::ConnectionRefused,
+        )));
+
+        assert!(matches!(error, StorageError::Unreachable(_)));
+        assert!(!error.is_retryable());
+    }
+
+    #[test]
+    fn does_not_keep_the_s3_body() {
+        let error = http_fail(500, "secret-body");
+
+        assert!(!error.to_string().contains("secret-body"));
+        assert!(!format!("{error:?}").contains("secret-body"));
+    }
+
     fn settings_with_credentials() -> AppSettings {
         AppSettings {
             host: "127.0.0.1".to_owned(),
@@ -454,7 +539,7 @@ mod tests {
         let mut file = storage.get_file(&artifact()).await?;
         let mut read = 0;
         while let Some(chunk) = file.next().await {
-            read += chunk.map_err(StorageError::Unreachable)?.len();
+            read += chunk.map_err(StorageError::from)?.len();
         }
         Ok(read)
     }

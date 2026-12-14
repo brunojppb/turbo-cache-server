@@ -94,6 +94,16 @@ pub async fn post_list_team_artifacts() -> impl Responder {
     HttpResponse::Ok().json(&EMPTY_HASHES)
 }
 
+/// Logs a storage failure and answers 503 when a retry can help, else 500.
+fn storage_error_response(error: &StorageError, action: &'static str) -> HttpResponse {
+    tracing::error!(error = %error, "{action}");
+    if error.is_retryable() {
+        HttpResponse::ServiceUnavailable().finish()
+    } else {
+        HttpResponse::InternalServerError().finish()
+    }
+}
+
 #[tracing::instrument(name = "Check artifact", skip(req, cache))]
 pub async fn head_check_file(req: HttpRequest, cache: Data<ArtifactCache>) -> impl Responder {
     let artifact_info = match artifact_id_from_request(&req) {
@@ -108,10 +118,7 @@ pub async fn head_check_file(req: HttpRequest, cache: Data<ArtifactCache>) -> im
             builder.finish()
         }
         Err(StorageError::NotFound) => HttpResponse::NotFound().finish(),
-        Err(error) => {
-            tracing::error!(error = %error, "Could not check artifact on the bucket");
-            HttpResponse::InternalServerError().finish()
-        }
+        Err(error) => storage_error_response(&error, "Could not check artifact on the bucket"),
     }
 }
 
@@ -147,10 +154,7 @@ pub async fn put_file(
 
             HttpResponse::Created().json(artifact)
         }
-        Err(error) => {
-            tracing::error!(error = %error, "Could not store artifact on the bucket");
-            HttpResponse::InternalServerError().finish()
-        }
+        Err(error) => storage_error_response(&error, "Could not store artifact on the bucket"),
     }
 }
 
@@ -167,8 +171,7 @@ pub async fn get_file(req: HttpRequest, cache: Data<ArtifactCache>) -> impl Resp
         Ok(response) => response,
         Err(StorageError::NotFound) => return HttpResponse::NotFound().finish(),
         Err(error) => {
-            tracing::error!(error = %error, "Could not read artifact from the bucket");
-            return HttpResponse::InternalServerError().finish();
+            return storage_error_response(&error, "Could not read artifact from the bucket");
         }
     };
 
