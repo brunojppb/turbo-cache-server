@@ -109,3 +109,29 @@ async fn root_span_bounds_client_values() {
         }
     }
 }
+
+#[tokio::test]
+async fn health_check_writes_no_span() {
+    let app = spawn_app(None).await;
+
+    let health = reqwest::get(format!("{}/management/health", app.address))
+        .await
+        .expect("Failed to GET health check");
+    assert_eq!(200, health.status().as_u16());
+
+    // The later request ends after the probe, so its END record means the
+    // probe records are already written.
+    let hash = unique_hash("health-probe");
+    reqwest::get(format!(
+        "{}/v8/artifacts/{}?slug=mock-team",
+        app.address, hash
+    ))
+    .await
+    .expect("Failed to GET artifact");
+    let lines = wait_for_log_line(&[END_MARKER, &hash], LOG_TIMEOUT).await;
+
+    assert!(
+        !lines.iter().any(|line| line.contains("HEALTH CHECK")),
+        "the health check handler must not write a span"
+    );
+}
