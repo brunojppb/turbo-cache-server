@@ -48,11 +48,13 @@ The GitHub Action supports both **Linux** (`x64` and `arm64`) and **macOS Apple 
           # https://github.com/brunojppb/turbo-cache-server/releases
           uses: brunojppb/turbo-cache-server@2b77989368f018dcd51ecfa31712f9b2d8a1aed6 # 4.0.21
           env:
+            # An empty value counts as unset.
             PORT: "8585"
             S3_BUCKET_NAME: your-bucket-name-here
             # Region defaults to "eu-central-1"
             S3_REGION: "eu-central-1"
-            # Optional: If you need to provide specific auth keys, separate from default AWS credentials
+            # Optional: If you need to provide specific auth keys, separate from default AWS credentials.
+            # Set both keys or neither. With only one set, the server stops at startup.
             S3_ACCESS_KEY: ${{ secrets.S3_ACCESS_KEY }}
             S3_SECRET_KEY: ${{ secrets.S3_SECRET_KEY }}
             # Optional: If not using AWS, provide endpoint like `https://rustfs` for your instance.
@@ -61,7 +63,7 @@ The GitHub Action supports both **Linux** (`x64` and `arm64`) and **macOS Apple 
             # like https://bucket.hostname.domain/. Setting `S3_USE_PATH_STYLE`
             # to true configures the S3 client to make requests like
             # https://hostname.domain/bucket instead.
-            # Defaults to "false"
+            # Accepts true/false/1/0/yes/no in any case. Defaults to false.
             S3_USE_PATH_STYLE: false
             # Optional: Enable server-side encryption for stored artifacts.
             # Valid values: AES256, aws:kms, aws:kms:dsse, aws:fsx

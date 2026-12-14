@@ -220,6 +220,7 @@ mod tests {
             ("HOST", ""),
             ("S3_REGION", ""),
             ("S3_BUCKET_NAME", ""),
+            ("S3_USE_PATH_STYLE", ""),
         ]))
         .unwrap();
         assert_defaults(&s);
@@ -227,7 +228,13 @@ mod tests {
 
     #[test]
     fn whitespace_only_values_count_as_unset() {
-        let s = settings_from(env(&[("TURBO_TOKEN", "  "), ("S3_ENDPOINT", "\t")])).unwrap();
+        let s = settings_from(env(&[
+            ("TURBO_TOKEN", "  "),
+            ("S3_ENDPOINT", "\t"),
+            ("S3_USE_PATH_STYLE", "  "),
+        ]))
+        .unwrap();
+        assert!(!s.s3_use_path_style);
         assert!(s.turbo_token.is_none());
         assert!(s.s3_endpoint.is_none());
     }
@@ -270,25 +277,12 @@ mod tests {
     }
 
     #[test]
-    fn invalid_port_and_encryption_return_errors_without_the_value() {
-        let e = settings_from(env(&[("PORT", "abc")])).err().unwrap();
-        assert_eq!(
-            e.to_string(),
-            "PORT is not valid. Expected a port number from 0 to 65535."
-        );
-        let e = settings_from(env(&[("S3_SERVER_SIDE_ENCRYPTION", "nope")]))
-            .err()
-            .unwrap();
-        assert!(!e.to_string().contains("nope"));
-    }
-
-    #[test]
     fn path_style_accepts_any_case() {
-        for v in ["TRUE", "True", "yes", "YES", "1"] {
+        for v in ["TRUE", "True", "yes", "YES", "1", " true "] {
             let s = settings_from(env(&[("S3_USE_PATH_STYLE", v)])).unwrap();
             assert!(s.s3_use_path_style, "{v}");
         }
-        for v in ["FALSE", "no", "No", "0"] {
+        for v in ["FALSE", "no", "No", "0", " no "] {
             let s = settings_from(env(&[("S3_USE_PATH_STYLE", v)])).unwrap();
             assert!(!s.s3_use_path_style, "{v}");
         }
@@ -307,6 +301,7 @@ mod tests {
             }
         ));
         assert!(e.to_string().contains("S3_USE_PATH_STYLE"));
+        assert!(e.to_string().contains("true, false, 1, 0, yes, no"));
     }
 
     #[test]
@@ -337,11 +332,13 @@ mod tests {
 
     #[test]
     fn errors_do_not_echo_the_value() {
-        let e = settings_from(env(&[("PORT", "leaked-secret-value")]))
-            .err()
-            .unwrap();
-        assert!(!e.to_string().contains("leaked-secret-value"));
-        assert!(!format!("{e:?}").contains("leaked-secret-value"));
+        for name in ["PORT", "S3_SERVER_SIDE_ENCRYPTION", "S3_USE_PATH_STYLE"] {
+            let e = settings_from(env(&[(name, "leaked-secret-value")]))
+                .err()
+                .unwrap();
+            assert!(!e.to_string().contains("leaked-secret-value"), "{name}");
+            assert!(!format!("{e:?}").contains("leaked-secret-value"), "{name}");
+        }
     }
 
     #[test]
