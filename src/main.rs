@@ -13,7 +13,7 @@ const PKG_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[tokio::main]
 async fn main() -> Result<(), std::io::Error> {
-    dotenv::dotenv().ok();
+    dotenvy::dotenv().ok();
 
     let service_name = otel_service_name(PKG_NAME);
 

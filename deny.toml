@@ -1,0 +1,4 @@
+[advisories]
+ignore = [
+  { id = "RUSTSEC-2026-0258", reason = "Low severity. actix-http 3.23.0 requires h2 ^0.3; the fix exists only in h2 0.4.16" },
+]

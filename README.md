@@ -573,8 +573,9 @@ sequenceDiagram
 
 ## Development
 
-Turbo Cache Server requires [Rust](https://www.rust-lang.org/) 1.75 or above. To
-setup your environment, use the rustup script as recommended by the
+Turbo Cache Server uses the Rust toolchain in `rust-toolchain.toml`. Rustup reads
+that file and installs the pinned toolchain on the first cargo command. To set up
+your environment, use the rustup script from the
 [Rust docs](https://www.rust-lang.org/learn/get-started):
 
 ```shell
@@ -624,7 +625,7 @@ both `S3_ACCESS_KEY` and `S3_SECRET_KEY` in the `.env` file.
 To execute the test suite, run:
 
 ```shell
-cargo test
+cargo test --all-features --locked
 ```
 
 While running our end-to-end tests, you might run into the following error:
@@ -659,8 +660,8 @@ docker build -t decay .
 docker buildx build --target artifact --output type=local,dest=out .
 ```
 
-CI reads the Rust version from `rust-toolchain.toml`; keep the standalone
-`RUST_VERSION` default in `Dockerfile` aligned when updating the toolchain.
+CI reads the Rust version from `rust-toolchain.toml`. CI fails when the
+standalone `RUST_VERSION` default in `Dockerfile` differs from it.
 Cross-platform source builds need a matching native builder or QEMU; release CI
 uses native runners. `Dockerfile.release` is for packaging an already-built
 `linux/amd64/decay` and `linux/arm64/decay` context, without compilation.
