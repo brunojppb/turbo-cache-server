@@ -685,7 +685,7 @@ macOS still uses a separate GitHub Actions Cargo cache; it is subject to GitHub'
 seven-day inactivity eviction and may rebuild dependencies after several idle
 weeks. GHCR layer caching applies to the Linux Docker builds.
 
-Release images keep `ghcr.io/brunojppb/turbo-cache-server:<version>` and `:latest`.
+Release images carry `ghcr.io/brunojppb/turbo-cache-server:<version>` for every release. They carry `:latest` only for a stable version. A version that already has a tag fails before any build.
 The macOS download is now `decay-aarch64-apple-darwin`, and the Action bundles
 `decay-darwin-arm64`. Intel macOS and the universal download are discontinued;
 older release tags remain available for Intel users.
