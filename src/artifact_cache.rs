@@ -1,6 +1,6 @@
-use std::io;
+use std::{io, time::Duration};
 
-use futures::Stream;
+use futures::{Stream, future::try_join};
 use tokio_util::bytes::Bytes;
 
 use crate::{
@@ -9,15 +9,23 @@ use crate::{
     storage::{ArtifactStream, Storage, StorageError},
 };
 
+/// How long a download waits for the metadata HEAD before it goes on without.
+const METADATA_WAIT: Duration = Duration::from_secs(5);
+
 /// Coordinates the cache operations whose policy spans more than one S3 request.
 pub struct ArtifactCache {
     storage: Storage,
     metrics: CacheMetrics,
+    metadata_wait: Duration,
 }
 
 impl ArtifactCache {
     pub fn new(storage: Storage, metrics: CacheMetrics) -> Self {
-        Self { storage, metrics }
+        Self {
+            storage,
+            metrics,
+            metadata_wait: METADATA_WAIT,
+        }
     }
 
     pub async fn put<S: Stream<Item = io::Result<Bytes>> + Unpin>(
@@ -43,17 +51,28 @@ impl ArtifactCache {
         &self,
         id: &ArtifactId,
     ) -> Result<(ArtifactStream, ArtifactMetadata), StorageError> {
-        let (body, metadata) = tokio::join!(self.storage.get_file(id), self.storage.head_file(id));
-        let metadata = match metadata {
-            Ok(metadata) => metadata,
-            Err(error) => {
-                tracing::warn!(error = %error, "HEAD request failed, omitting object metadata");
-                ArtifactMetadata::default()
-            }
-        };
+        // A GET error returns at once and drops the HEAD.
+        let result = try_join(self.storage.get_file(id), self.head_or_default(id)).await;
         self.metrics
-            .record(CacheOperation::Get, CacheResult::of_lookup(&body));
-        Ok((body?, metadata))
+            .record(CacheOperation::Get, CacheResult::of_lookup(&result));
+        result
+    }
+
+    /// Metadata is optional for a download, so a failed or slow HEAD gives the default.
+    async fn head_or_default(&self, id: &ArtifactId) -> Result<ArtifactMetadata, StorageError> {
+        let metadata =
+            match tokio::time::timeout(self.metadata_wait, self.storage.head_file(id)).await {
+                Ok(Ok(metadata)) => metadata,
+                Ok(Err(error)) => {
+                    tracing::warn!(error = %error, "HEAD request failed, omitting object metadata");
+                    ArtifactMetadata::default()
+                }
+                Err(_) => {
+                    tracing::warn!("HEAD request timed out, omitting object metadata");
+                    ArtifactMetadata::default()
+                }
+            };
+        Ok(metadata)
     }
 }
 
@@ -68,7 +87,40 @@ mod tests {
     };
 
     use super::*;
+    use crate::storage::tests::{FakeS3, artifact, start_fake_s3, storage_with_request_limit};
     use crate::{app_settings::AppSettings, cache_metrics::exported_requests};
+
+    fn cache(behavior: FakeS3, metadata_wait: Duration) -> ArtifactCache {
+        let storage = storage_with_request_limit(start_fake_s3(behavior), Duration::from_secs(10));
+        ArtifactCache {
+            storage,
+            metrics: CacheMetrics::new(&opentelemetry::global::meter("test")),
+            metadata_wait,
+        }
+    }
+
+    #[tokio::test]
+    async fn starts_a_download_without_waiting_for_a_slow_head() {
+        let cache = cache(FakeS3::StallHead, Duration::from_millis(200));
+
+        let result = tokio::time::timeout(Duration::from_secs(2), cache.get(&artifact()))
+            .await
+            .expect("the download should not wait for the HEAD");
+
+        let (_, metadata) = result.unwrap();
+        assert_eq!(metadata, ArtifactMetadata::default());
+    }
+
+    #[tokio::test]
+    async fn returns_a_missing_artifact_without_waiting_for_the_head() {
+        let cache = cache(FakeS3::MissingStallHead, Duration::from_secs(10));
+
+        let result = tokio::time::timeout(Duration::from_secs(2), cache.get(&artifact()))
+            .await
+            .expect("a missing artifact should not wait for the HEAD");
+
+        assert!(matches!(result, Err(StorageError::NotFound)));
+    }
 
     const OBJECT: &str = "/bucket/team/hash";
 
@@ -129,7 +181,11 @@ mod tests {
 
         let result = h
             .cache
-            .put(&h.id, &mut &b"data"[..], &ArtifactMetadata::default())
+            .put(
+                &h.id,
+                futures::stream::iter([Ok(Bytes::from_static(b"data"))]),
+                &ArtifactMetadata::default(),
+            )
             .await;
 
         assert!(result.is_ok());

@@ -339,7 +339,7 @@ impl Storage {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -532,7 +532,7 @@ mod tests {
 
     /// What the fake S3 does after it reads a request.
     #[derive(Clone, Copy)]
-    enum FakeS3 {
+    pub(crate) enum FakeS3 {
         /// Sends `chunks` bytes of the body, one each `gap`.
         Slow { chunks: usize, gap: Duration },
         /// Sends the headers and one byte, then waits forever.
@@ -541,10 +541,14 @@ mod tests {
         StallHeaders,
         /// Reads the request body and answers `200 OK` with an `ETag`.
         Accept,
+        /// Answers GET with one byte and never answers HEAD.
+        StallHead,
+        /// Answers GET with `404 Not Found` and never answers HEAD.
+        MissingStallHead,
     }
 
     /// Starts a fake S3 on loopback and returns its endpoint.
-    fn start_fake_s3(behavior: FakeS3) -> String {
+    pub(crate) fn start_fake_s3(behavior: FakeS3) -> String {
         use std::io::{BufRead, BufReader, Write};
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -555,6 +559,7 @@ mod tests {
                 std::thread::spawn(move || {
                     let mut reader = BufReader::new(stream.try_clone().unwrap());
                     let mut line = String::new();
+                    let mut request_line = String::new();
                     let mut content_length = 0usize;
                     while reader.read_line(&mut line).unwrap_or(0) > 2 {
                         if let Some(value) =
@@ -562,8 +567,12 @@ mod tests {
                         {
                             content_length = value.trim().parse().unwrap_or(0);
                         }
+                        if request_line.is_empty() {
+                            request_line.clone_from(&line);
+                        }
                         line.clear();
                     }
+                    let is_head = request_line.starts_with("HEAD ");
                     match behavior {
                         FakeS3::Slow { chunks, gap } => {
                             let head =
@@ -582,6 +591,17 @@ mod tests {
                             std::thread::sleep(Duration::from_secs(30));
                         }
                         FakeS3::StallHeaders => std::thread::sleep(Duration::from_secs(30)),
+                        FakeS3::StallHead | FakeS3::MissingStallHead if is_head => {
+                            std::thread::sleep(Duration::from_secs(30));
+                        }
+                        FakeS3::StallHead => {
+                            let _ =
+                                stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nx");
+                        }
+                        FakeS3::MissingStallHead => {
+                            let _ = stream
+                                .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+                        }
                         FakeS3::Accept => {
                             let mut body = vec![0; content_length];
                             let _ = std::io::Read::read_exact(&mut reader, &mut body);
@@ -594,6 +614,17 @@ mod tests {
             }
         });
         endpoint
+    }
+
+    /// A `Storage` on a fake S3 whose requests time out after `request`.
+    pub(crate) fn storage_with_request_limit(endpoint: String, request: Duration) -> Storage {
+        storage_for(
+            endpoint,
+            S3Timeouts {
+                request,
+                ..S3Timeouts::default()
+            },
+        )
     }
 
     fn storage_for(endpoint: String, timeouts: S3Timeouts) -> Storage {
@@ -609,7 +640,7 @@ mod tests {
         stream_idle: Duration::from_millis(300),
     };
 
-    fn artifact() -> ArtifactId {
+    pub(crate) fn artifact() -> ArtifactId {
         ArtifactId::new("team".to_owned(), "abc123".to_owned()).unwrap()
     }
 
