@@ -7,6 +7,8 @@ import {
   getBinaryName,
   checkHealth,
   isProcessRunning,
+  healthUrl,
+  sleep,
   colorString,
   consoleColor,
 } from "./util.mjs";
@@ -41,11 +43,17 @@ decayProcess.stderr?.on("data", (data) => {
 
 let processExited = false;
 let exitCode = null;
+let exitSignal = null;
+const exitController = new AbortController();
 
 decayProcess.on("exit", (code, signal) => {
   processExited = true;
   exitCode = code;
+  exitSignal = signal;
+  exitController.abort();
 });
+
+const closed = new Promise((resolve) => decayProcess.once("close", resolve));
 
 decayProcess.on("error", (err) => {
   console.error(`Failed to start decay server: ${err.message}`);
@@ -59,14 +67,26 @@ const port = process.env.PORT || "8000";
 console.log(`Waiting for server to become healthy at ${host}:${port}...`);
 
 // Wait for health check to pass
-const isHealthy = await checkHealth(host, port, 20);
+const isHealthy = await checkHealth(healthUrl(host, port), {
+  retries: 20,
+  signal: exitController.signal,
+});
 
 if (!isHealthy) {
-  console.error("\nFailed to start Turbo Cache Server within 30 seconds.");
-
   if (processExited) {
-    console.error(`Process exited with code: ${exitCode}`);
-  } else if (isProcessRunning(pid)) {
+    console.error("\nTurbo Cache Server exited before it became healthy.");
+    // Let the pipes drain so the server output is complete.
+    await Promise.race([closed, sleep(1000)]);
+    console.error(
+      exitSignal
+        ? `Process was stopped by signal: ${exitSignal}`
+        : `Process exited with code: ${exitCode}`,
+    );
+  } else {
+    console.error("\nFailed to start Turbo Cache Server within 30 seconds.");
+  }
+
+  if (!processExited && isProcessRunning(pid)) {
     console.error(
       `Process is running but health check failed. Possible port conflict?`,
     );
