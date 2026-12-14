@@ -37,9 +37,18 @@ opentelemetry_sdk = { version = "0.33", features = [
   "experimental_trace_batch_span_processor_with_async_runtime",
   "experimental_metrics_periodicreader_with_async_runtime",
 ] }
-opentelemetry-otlp = { version = "0.33.0", features = [
+# webpki roots: a minimal container image needs no system CA bundle.
+opentelemetry-otlp = { version = "0.33.0", default-features = false, features = [
+  "trace",
+  "metrics",
+  "internal-logs",
   "grpc-tonic",
+  "http-proto",
   "http-json",
+  "reqwest-client",
+  "reqwest-rustls",
+  "tls-ring",
+  "tls-webpki-roots",
 ] }
 opentelemetry-semantic-conventions = { version = "0.33.0", features = [
   "semconv_experimental",

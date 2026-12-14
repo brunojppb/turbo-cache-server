@@ -3,7 +3,9 @@ use std::{env, time::Duration};
 
 use opentelemetry::metrics::ObservableGauge;
 use opentelemetry::{KeyValue, trace::TracerProvider};
-use opentelemetry_otlp::{MetricExporter, SpanExporter};
+use opentelemetry_otlp::{
+    ExporterBuildError, MetricExporter, Protocol, SpanExporter, WithExportConfig,
+};
 use opentelemetry_sdk::metrics::{SdkMeterProvider, periodic_reader_with_async_runtime};
 use opentelemetry_sdk::trace::{RandomIdGenerator, Sampler, span_processor_with_async_runtime};
 use opentelemetry_sdk::{Resource, runtime};
@@ -41,6 +43,74 @@ fn resolve_service_name(env_value: Option<String>, default: &str) -> String {
         .unwrap_or_else(|| default.to_owned())
 }
 
+/// Wire protocol for OTLP export.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OtlpProtocol {
+    Grpc,
+    HttpProtobuf,
+    HttpJson,
+}
+
+/// Pick the OTLP protocol from the per-signal and generic values.
+/// The second item is the rejected raw value, when the value is unknown.
+fn select_protocol(signal: Option<&str>, generic: Option<&str>) -> (OtlpProtocol, Option<String>) {
+    let value = [signal, generic]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|v| !v.is_empty());
+    match value.map(str::to_ascii_lowercase).as_deref() {
+        None | Some("grpc") => (OtlpProtocol::Grpc, None),
+        Some("http/protobuf") => (OtlpProtocol::HttpProtobuf, None),
+        Some("http/json") => (OtlpProtocol::HttpJson, None),
+        Some(_) => (OtlpProtocol::Grpc, value.map(str::to_owned)),
+    }
+}
+
+/// Read the protocol for one signal from the environment.
+fn protocol_from_env(signal_var: &str) -> OtlpProtocol {
+    let signal = env::var(signal_var).ok();
+    let generic = env::var("OTEL_EXPORTER_OTLP_PROTOCOL").ok();
+    let (protocol, rejected) = select_protocol(signal.as_deref(), generic.as_deref());
+    if let Some(raw) = rejected {
+        let raw: String = raw.chars().take(32).collect();
+        tracing::warn!(%raw, variable = signal_var, "Unknown OTLP protocol, using grpc");
+    }
+    protocol
+}
+
+/// Build the span exporter for the protocol set in the environment.
+pub fn build_span_exporter() -> Result<SpanExporter, ExporterBuildError> {
+    let builder = SpanExporter::builder();
+    match protocol_from_env("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL") {
+        OtlpProtocol::Grpc => builder.with_tonic().build(),
+        OtlpProtocol::HttpProtobuf => builder
+            .with_http()
+            .with_protocol(Protocol::HttpBinary)
+            .build(),
+        OtlpProtocol::HttpJson => builder
+            .with_http()
+            .with_protocol(Protocol::HttpJson)
+            .build(),
+    }
+}
+
+/// Build the metric exporter for the protocol set in the environment.
+pub fn build_metric_exporter() -> Result<MetricExporter, ExporterBuildError> {
+    let builder = MetricExporter::builder();
+    match protocol_from_env("OTEL_EXPORTER_OTLP_METRICS_PROTOCOL") {
+        OtlpProtocol::Grpc => builder.with_tonic().build(),
+        OtlpProtocol::HttpProtobuf => builder
+            .with_http()
+            .with_protocol(Protocol::HttpBinary)
+            .build(),
+        OtlpProtocol::HttpJson => builder
+            .with_http()
+            .with_protocol(Protocol::HttpJson)
+            .build(),
+    }
+}
+
 pub fn get_telemetry_subscriber<Sink>(
     name: &'static str,
     service_name: Arc<str>,
@@ -68,10 +138,7 @@ where
     let maybe_otel_layer = if is_otel_disabled() {
         None
     } else {
-        let span_exporter = SpanExporter::builder()
-            .with_tonic()
-            .build()
-            .expect("Could not create tracer");
+        let span_exporter = build_span_exporter().expect("Could not create tracer");
 
         let batch_processor = span_processor_with_async_runtime::BatchSpanProcessor::builder(
             span_exporter,
@@ -79,10 +146,7 @@ where
         )
         .build();
 
-        let metrics_exporter = MetricExporter::builder()
-            .with_tonic()
-            .build()
-            .expect("could not create Metrics exporter");
+        let metrics_exporter = build_metric_exporter().expect("could not create Metrics exporter");
 
         let periodic_reader = periodic_reader_with_async_runtime::PeriodicReader::builder(
             metrics_exporter,
@@ -250,7 +314,89 @@ pub fn init_system_metrics(
 
 #[cfg(test)]
 mod tests {
-    use super::resolve_service_name;
+    use super::{OtlpProtocol, resolve_service_name, select_protocol};
+    use opentelemetry_otlp::{MetricExporter, Protocol, SpanExporter, WithExportConfig};
+
+    #[test]
+    fn protocol_defaults_to_grpc() {
+        assert_eq!(select_protocol(None, None), (OtlpProtocol::Grpc, None));
+    }
+
+    #[test]
+    fn protocol_reads_generic_value() {
+        assert_eq!(
+            select_protocol(None, Some("http/protobuf")).0,
+            OtlpProtocol::HttpProtobuf
+        );
+        assert_eq!(
+            select_protocol(None, Some("http/json")).0,
+            OtlpProtocol::HttpJson
+        );
+        assert_eq!(select_protocol(None, Some("grpc")).0, OtlpProtocol::Grpc);
+    }
+
+    #[test]
+    fn protocol_signal_value_wins() {
+        assert_eq!(
+            select_protocol(Some("grpc"), Some("http/protobuf")).0,
+            OtlpProtocol::Grpc
+        );
+    }
+
+    #[test]
+    fn protocol_ignores_case_and_blank() {
+        assert_eq!(
+            select_protocol(None, Some("HTTP/PROTOBUF")).0,
+            OtlpProtocol::HttpProtobuf
+        );
+        assert_eq!(
+            select_protocol(None, Some("  ")),
+            (OtlpProtocol::Grpc, None)
+        );
+        assert_eq!(select_protocol(None, Some("")), (OtlpProtocol::Grpc, None));
+    }
+
+    #[test]
+    fn protocol_reports_unknown_value() {
+        assert_eq!(
+            select_protocol(None, Some("thrift")),
+            (OtlpProtocol::Grpc, Some("thrift".to_owned()))
+        );
+    }
+
+    #[tokio::test]
+    async fn builds_exporters_for_https_endpoints() {
+        assert!(
+            SpanExporter::builder()
+                .with_tonic()
+                .with_endpoint("https://localhost:4317")
+                .build()
+                .is_ok()
+        );
+        assert!(
+            MetricExporter::builder()
+                .with_tonic()
+                .with_endpoint("https://localhost:4317")
+                .build()
+                .is_ok()
+        );
+        assert!(
+            SpanExporter::builder()
+                .with_http()
+                .with_protocol(Protocol::HttpBinary)
+                .with_endpoint("https://localhost:4318/v1/traces")
+                .build()
+                .is_ok()
+        );
+        assert!(
+            MetricExporter::builder()
+                .with_http()
+                .with_protocol(Protocol::HttpBinary)
+                .with_endpoint("https://localhost:4318/v1/metrics")
+                .build()
+                .is_ok()
+        );
+    }
 
     #[test]
     fn uses_env_value_when_set() {
