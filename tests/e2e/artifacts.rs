@@ -1,7 +1,7 @@
 use pretty_assertions::assert_eq;
 use wiremock::{
     Mock, ResponseTemplate,
-    matchers::{header, method, path},
+    matchers::{any, header, method, path},
 };
 
 use crate::helpers::{TestAppConfig, TurboArtifactFileMock, spawn_app};
@@ -768,4 +768,51 @@ async fn rejects_a_team_that_would_leave_its_namespace() {
 
     let requests = app.storage_server.received_requests().await.unwrap();
     assert!(requests.is_empty(), "S3 received {requests:?}");
+}
+
+async fn assert_invalid_id_never_reaches_storage(team: &str, hash: &str) {
+    let app = spawn_app(None).await;
+    let client = reqwest::Client::new();
+    let url = format!("{}/v8/artifacts/{}?slug={}", app.address, hash, team);
+
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&app.storage_server)
+        .await;
+
+    let put = client
+        .put(&url)
+        .header("Content-Type", "application/octet-stream")
+        .body("bytes")
+        .send()
+        .await
+        .expect("Failed to PUT artifact");
+    assert_eq!(put.status(), 400);
+
+    let get = client
+        .get(&url)
+        .send()
+        .await
+        .expect("Failed to GET artifact");
+    assert_eq!(get.status(), 404);
+
+    let head = client
+        .head(&url)
+        .send()
+        .await
+        .expect("Failed to HEAD artifact");
+    assert_eq!(head.status(), 404);
+
+    app.storage_server.verify().await;
+}
+
+#[tokio::test]
+async fn rejects_an_invalid_team_before_storage() {
+    assert_invalid_id_never_reaches_storage("bad%20team", "abc123").await;
+}
+
+#[tokio::test]
+async fn rejects_an_overlong_hash_before_storage() {
+    assert_invalid_id_never_reaches_storage("my-team", &"a".repeat(129)).await;
 }
