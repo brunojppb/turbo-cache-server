@@ -5,7 +5,8 @@ use std::time::Duration;
 use decay::{
     app_settings::get_settings,
     telemetry::{
-        get_telemetry_subscriber, init_system_metrics, init_telemetry_subscriber, otel_service_name,
+        get_telemetry_subscriber, init_system_metrics, init_telemetry_subscriber,
+        otel_service_name, warn_unknown_otlp_protocols,
     },
 };
 
@@ -28,6 +29,7 @@ async fn main() -> Result<(), std::io::Error> {
         std::io::stdout,
     );
     init_telemetry_subscriber(subscriber);
+    warn_unknown_otlp_protocols();
 
     // Initialize system metrics collection (CPU, RAM)
     // This must be called after the meter provider is set globally

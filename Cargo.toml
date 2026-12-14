@@ -37,7 +37,7 @@ opentelemetry_sdk = { version = "0.33", features = [
   "experimental_trace_batch_span_processor_with_async_runtime",
   "experimental_metrics_periodicreader_with_async_runtime",
 ] }
-# webpki roots: a minimal container image needs no system CA bundle.
+# tls-roots: gRPC TLS checks certificates against the system certificate store.
 opentelemetry-otlp = { version = "0.33.0", default-features = false, features = [
   "trace",
   "metrics",

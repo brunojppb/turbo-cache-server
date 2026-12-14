@@ -418,7 +418,7 @@ Turbo Cache Server includes built-in support for [OpenTelemetry](https://opentel
 - **Distributed Tracing**: Track request flows through your cache server with detailed span data
 - **Metrics Collection**: Count cache hits, misses, stores and errors, and watch the process CPU and memory
 - **OTLP Export**: Exports over gRPC, HTTP/protobuf or HTTP/JSON, to `http` or `https` endpoints
-- **Clean Shutdown**: On `SIGTERM` or `SIGINT`, the server sends the spans and metrics it still holds before it exits
+- **Clean Shutdown**: On `SIGTERM` or `SIGINT`, the server first waits up to 30 seconds for open requests to finish. Then it sends the spans and metrics it still holds, for up to 5 seconds. Set the stop grace period to cover both steps: `docker stop` kills the process after 10 seconds by default, and Kubernetes kills it after 30 seconds
 - **Industry Standard**: Compatible with any OpenTelemetry-compliant backend
 
 ### Service Identification
@@ -457,7 +457,7 @@ The server emits these instruments:
 | `system.memory.usage` | Gauge | |
 | `system.memory.virtual` | Gauge | |
 
-A `get` or `head` that finds the artifact counts as `hit`, and one that finds nothing counts as `miss`. A `put` that the bucket accepts counts as `stored`. A request that fails at the bucket counts as `error`. Request rate and latency come from the HTTP spans.
+A `get` or `head` that finds the artifact counts as `hit`, and one that finds nothing counts as `miss`. A `put` that the bucket accepts counts as `stored`. A request that fails at the bucket counts as `error`, and so does a `put` whose upload stops early. Prometheus shows the counter as `decay_cache_requests_total`. Request rate and latency come from the HTTP spans.
 
 ### Configuration
 

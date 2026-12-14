@@ -84,15 +84,45 @@ impl CacheMetrics {
     }
 }
 
+/// Reads the exported `decay.cache.requests` points by (operation, result).
+#[cfg(test)]
+pub(crate) fn exported_requests(
+    exporter: &opentelemetry_sdk::metrics::InMemoryMetricExporter,
+) -> std::collections::BTreeMap<(String, String), u64> {
+    use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData};
+
+    let finished = exporter.get_finished_metrics().expect("metrics exported");
+    let mut points = std::collections::BTreeMap::new();
+    for metric in finished
+        .iter()
+        .flat_map(|rm| rm.scope_metrics())
+        .flat_map(|sm| sm.metrics())
+        .filter(|m| m.name() == "decay.cache.requests")
+    {
+        let AggregatedMetrics::U64(MetricData::Sum(sum)) = metric.data() else {
+            panic!("expected a u64 sum");
+        };
+        assert!(sum.is_monotonic());
+        for point in sum.data_points() {
+            let mut attrs: Vec<_> = point
+                .attributes()
+                .map(|kv| (kv.key.to_string(), kv.value.to_string()))
+                .collect();
+            attrs.sort();
+            let keys: Vec<_> = attrs.iter().map(|(k, _)| k.as_str()).collect();
+            assert_eq!(keys, ["operation", "result"]);
+            points.insert((attrs[0].1.clone(), attrs[1].1.clone()), point.value());
+        }
+    }
+    points
+}
+
 #[cfg(test)]
 mod tests {
     use std::{collections::BTreeMap, io};
 
     use opentelemetry::metrics::MeterProvider;
-    use opentelemetry_sdk::metrics::{
-        InMemoryMetricExporter, PeriodicReader, SdkMeterProvider,
-        data::{AggregatedMetrics, MetricData},
-    };
+    use opentelemetry_sdk::metrics::{InMemoryMetricExporter, PeriodicReader, SdkMeterProvider};
     use s3::error::S3Error;
 
     use super::*;
@@ -141,29 +171,7 @@ mod tests {
         metrics.record(CacheOperation::Put, CacheResult::Stored);
         provider.force_flush().expect("flush should succeed");
 
-        let finished = exporter.get_finished_metrics().expect("metrics exported");
-        let mut points = BTreeMap::new();
-        for metric in finished
-            .iter()
-            .flat_map(|rm| rm.scope_metrics())
-            .flat_map(|sm| sm.metrics())
-            .filter(|m| m.name() == "decay.cache.requests")
-        {
-            let AggregatedMetrics::U64(MetricData::Sum(sum)) = metric.data() else {
-                panic!("expected a u64 sum");
-            };
-            assert!(sum.is_monotonic());
-            for point in sum.data_points() {
-                let mut attrs: Vec<_> = point
-                    .attributes()
-                    .map(|kv| (kv.key.to_string(), kv.value.to_string()))
-                    .collect();
-                attrs.sort();
-                let keys: Vec<_> = attrs.iter().map(|(k, _)| k.as_str()).collect();
-                assert_eq!(keys, ["operation", "result"]);
-                points.insert((attrs[0].1.clone(), attrs[1].1.clone()), point.value());
-            }
-        }
+        let points = exported_requests(&exporter);
 
         let expected: BTreeMap<_, _> = [
             (("get", "hit"), 2),

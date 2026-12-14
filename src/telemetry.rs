@@ -4,7 +4,7 @@ use std::{env, time::Duration};
 use opentelemetry::metrics::ObservableGauge;
 use opentelemetry::{KeyValue, trace::TracerProvider};
 use opentelemetry_otlp::{
-    ExporterBuildError, MetricExporter, Protocol, SpanExporter, WithExportConfig,
+    ExporterBuildError, MetricExporter, Protocol, SpanExporter, WithExportConfig, WithTonicConfig,
 };
 use opentelemetry_sdk::metrics::exporter::PushMetricExporter;
 use opentelemetry_sdk::metrics::{SdkMeterProvider, periodic_reader_with_async_runtime};
@@ -14,6 +14,7 @@ use opentelemetry_sdk::trace::{
 use opentelemetry_sdk::{Resource, runtime};
 use opentelemetry_semantic_conventions::resource::{SERVICE_NAME, SERVICE_VERSION};
 use sysinfo::{Pid, ProcessRefreshKind, System};
+use tonic::transport::ClientTlsConfig;
 use tracing::{Subscriber, subscriber::set_global_default};
 use tracing_bunyan_formatter::{BunyanFormattingLayer, JsonStorageLayer};
 use tracing_log::LogTracer;
@@ -72,23 +73,92 @@ fn select_protocol(signal: Option<&str>, generic: Option<&str>) -> (OtlpProtocol
     }
 }
 
+const GENERIC_PROTOCOL_VAR: &str = "OTEL_EXPORTER_OTLP_PROTOCOL";
+const TRACES_PROTOCOL_VAR: &str = "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL";
+const METRICS_PROTOCOL_VAR: &str = "OTEL_EXPORTER_OTLP_METRICS_PROTOCOL";
+
 /// Read the protocol for one signal from the environment.
 fn protocol_from_env(signal_var: &str) -> OtlpProtocol {
     let signal = env::var(signal_var).ok();
-    let generic = env::var("OTEL_EXPORTER_OTLP_PROTOCOL").ok();
-    let (protocol, rejected) = select_protocol(signal.as_deref(), generic.as_deref());
-    if let Some(raw) = rejected {
-        let raw: String = raw.chars().take(32).collect();
-        tracing::warn!(%raw, variable = signal_var, "Unknown OTLP protocol, using grpc");
+    let generic = env::var(GENERIC_PROTOCOL_VAR).ok();
+    select_protocol(signal.as_deref(), generic.as_deref()).0
+}
+
+/// List each protocol variable whose value is unknown, with the value cut to 32 chars.
+fn rejected_protocols(read: impl Fn(&str) -> Option<String>) -> Vec<(&'static str, String)> {
+    let generic = read(GENERIC_PROTOCOL_VAR);
+    let mut rejected = Vec::new();
+    for signal_var in [TRACES_PROTOCOL_VAR, METRICS_PROTOCOL_VAR] {
+        let signal = read(signal_var);
+        let variable = if signal.as_deref().is_some_and(|v| !v.trim().is_empty()) {
+            signal_var
+        } else {
+            GENERIC_PROTOCOL_VAR
+        };
+        if let (_, Some(raw)) = select_protocol(signal.as_deref(), generic.as_deref()) {
+            let entry = (variable, raw.chars().take(32).collect());
+            if !rejected.contains(&entry) {
+                rejected.push(entry);
+            }
+        }
     }
-    protocol
+    rejected
+}
+
+/// Log a warning for each unknown OTLP protocol value in the environment.
+/// Call it after the subscriber is installed.
+pub fn warn_unknown_otlp_protocols() {
+    if is_otel_disabled() {
+        return;
+    }
+    for (variable, raw) in rejected_protocols(|name| env::var(name).ok()) {
+        tracing::warn!(%raw, variable, "Unknown OTLP protocol, using grpc");
+    }
+}
+
+/// Whether a gRPC exporter uses TLS, by the scheme rules of opentelemetry-otlp.
+fn grpc_uses_tls(endpoint: Option<&str>, insecure: bool) -> bool {
+    // No endpoint means the default, http://localhost:4317.
+    let Some(endpoint) = endpoint else {
+        return false;
+    };
+    match endpoint.split_once("://") {
+        Some((scheme, _)) if !scheme.contains(['/', '?', '#']) => {
+            scheme.eq_ignore_ascii_case("https")
+        }
+        _ => !insecure,
+    }
+}
+
+/// Read the endpoint and INSECURE flag for one signal and decide on TLS.
+fn grpc_uses_tls_from_env(signal: &str) -> bool {
+    let read = |name: &str| env::var(name).ok().filter(|v| !v.is_empty());
+    let endpoint = read(&format!("OTEL_EXPORTER_OTLP_{signal}_ENDPOINT"))
+        .or_else(|| read("OTEL_EXPORTER_OTLP_ENDPOINT"));
+    let insecure = env::var(format!("OTEL_EXPORTER_OTLP_{signal}_INSECURE"))
+        .ok()
+        .or_else(|| env::var("OTEL_EXPORTER_OTLP_INSECURE").ok())
+        .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+    grpc_uses_tls(endpoint.as_deref(), insecure)
+}
+
+/// Make a gRPC exporter trust the system certificate store when it uses TLS.
+fn with_system_roots<B: WithTonicConfig>(builder: B, tls: bool) -> B {
+    // Loading an empty system store fails, so a plain http endpoint skips it.
+    if tls {
+        builder.with_tls_config(ClientTlsConfig::new().with_native_roots())
+    } else {
+        builder
+    }
 }
 
 /// Build the span exporter for the protocol set in the environment.
 pub fn build_span_exporter() -> Result<SpanExporter, ExporterBuildError> {
     let builder = SpanExporter::builder();
-    match protocol_from_env("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL") {
-        OtlpProtocol::Grpc => builder.with_tonic().build(),
+    match protocol_from_env(TRACES_PROTOCOL_VAR) {
+        OtlpProtocol::Grpc => {
+            with_system_roots(builder.with_tonic(), grpc_uses_tls_from_env("TRACES")).build()
+        }
         OtlpProtocol::HttpProtobuf => builder
             .with_http()
             .with_protocol(Protocol::HttpBinary)
@@ -103,8 +173,10 @@ pub fn build_span_exporter() -> Result<SpanExporter, ExporterBuildError> {
 /// Build the metric exporter for the protocol set in the environment.
 pub fn build_metric_exporter() -> Result<MetricExporter, ExporterBuildError> {
     let builder = MetricExporter::builder();
-    match protocol_from_env("OTEL_EXPORTER_OTLP_METRICS_PROTOCOL") {
-        OtlpProtocol::Grpc => builder.with_tonic().build(),
+    match protocol_from_env(METRICS_PROTOCOL_VAR) {
+        OtlpProtocol::Grpc => {
+            with_system_roots(builder.with_tonic(), grpc_uses_tls_from_env("METRICS")).build()
+        }
         OtlpProtocol::HttpProtobuf => builder
             .with_http()
             .with_protocol(Protocol::HttpBinary)
@@ -126,18 +198,25 @@ impl TelemetryProviders {
     /// Export pending spans and metrics, then stop both providers.
     /// Gives up after the timeout.
     pub async fn shutdown(self, timeout: Duration) {
-        // The SDK calls block the thread, and the meter ignores its own timeout.
-        let work = tokio::task::spawn_blocking(move || {
-            if let Err(error) = self.tracer.shutdown() {
+        // Both SDK calls block the thread and ignore their own timeout.
+        // Separate tasks keep a slow tracer flush from holding up the meter.
+        let Self { tracer, meter } = self;
+        let tracer = tokio::task::spawn_blocking(move || {
+            if let Err(error) = tracer.shutdown() {
                 tracing::warn!(%error, "Tracer provider shutdown failed");
             }
-            if let Err(error) = self.meter.shutdown() {
+        });
+        let meter = tokio::task::spawn_blocking(move || {
+            if let Err(error) = meter.shutdown() {
                 tracing::warn!(%error, "Meter provider shutdown failed");
             }
         });
-        match tokio::time::timeout(timeout, work).await {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => tracing::warn!(%error, "Telemetry shutdown task failed"),
+        match tokio::time::timeout(timeout, async { tokio::join!(tracer, meter) }).await {
+            Ok((tracer, meter)) => {
+                for error in [tracer, meter].into_iter().filter_map(Result::err) {
+                    tracing::warn!(%error, "Telemetry shutdown task failed");
+                }
+            }
             Err(_) => tracing::warn!(?timeout, "Telemetry shutdown timed out"),
         }
     }
@@ -359,17 +438,23 @@ pub fn init_system_metrics(
 #[cfg(test)]
 mod tests {
     use super::{
-        OtlpProtocol, build_providers, otel_disabled, resolve_service_name, select_protocol,
+        GENERIC_PROTOCOL_VAR, METRICS_PROTOCOL_VAR, OtlpProtocol, TRACES_PROTOCOL_VAR,
+        build_providers, grpc_uses_tls, otel_disabled, rejected_protocols, resolve_service_name,
+        select_protocol, with_system_roots,
     };
     use opentelemetry::trace::{Tracer, TracerProvider};
-    use opentelemetry_otlp::{MetricExporter, Protocol, SpanExporter, WithExportConfig};
+    use opentelemetry_otlp::{
+        MetricExporter, Protocol, SpanExporter, WithExportConfig, WithTonicConfig,
+    };
     use opentelemetry_sdk::error::OTelSdkResult;
     use opentelemetry_sdk::metrics::InMemoryMetricExporter;
     use opentelemetry_sdk::trace::{SpanData, SpanExporter as SdkSpanExporter};
     use std::{
+        collections::HashMap,
         sync::{Arc, Mutex},
-        time::Duration,
+        time::{Duration, Instant},
     };
+    use tonic::transport::ClientTlsConfig;
 
     /// Keeps spans after shutdown. InMemorySpanExporter clears them on shutdown.
     #[derive(Clone, Debug, Default)]
@@ -430,8 +515,38 @@ mod tests {
         assert!(done.is_ok());
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn shutdown_gives_up_when_collector_never_replies() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let mut open = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                open.push(socket);
+            }
+        });
+        let span_exporter = SpanExporter::builder()
+            .with_tonic()
+            .with_endpoint(&endpoint)
+            .build()
+            .unwrap();
+        let metric_exporter = MetricExporter::builder()
+            .with_tonic()
+            .with_endpoint(&endpoint)
+            .build()
+            .unwrap();
+        let providers =
+            build_providers(span_exporter, metric_exporter, &Arc::from("test"), "0.0.0");
+        providers.tracer.tracer("test").start("stuck");
+
+        let started = Instant::now();
+        providers.shutdown(Duration::from_secs(1)).await;
+
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
     #[test]
-    fn disabled_sdk_yields_no_providers() {
+    fn otel_disabled_reads_true_in_any_case() {
         assert!(otel_disabled(Some("true")));
         assert!(otel_disabled(Some("TRUE")));
         assert!(!otel_disabled(Some("false")));
@@ -482,6 +597,76 @@ mod tests {
         assert_eq!(
             select_protocol(None, Some("thrift")),
             (OtlpProtocol::Grpc, Some("thrift".to_owned()))
+        );
+    }
+
+    fn env_of(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let map: HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        move |name| map.get(name).cloned()
+    }
+
+    #[test]
+    fn rejected_protocols_is_empty_for_known_values() {
+        assert!(rejected_protocols(env_of(&[])).is_empty());
+        assert!(rejected_protocols(env_of(&[(GENERIC_PROTOCOL_VAR, "http/json")])).is_empty());
+    }
+
+    #[test]
+    fn rejected_protocols_names_generic_variable_once() {
+        assert_eq!(
+            rejected_protocols(env_of(&[(GENERIC_PROTOCOL_VAR, "thrift")])),
+            [(GENERIC_PROTOCOL_VAR, "thrift".to_owned())]
+        );
+    }
+
+    #[test]
+    fn rejected_protocols_names_signal_variable() {
+        assert_eq!(
+            rejected_protocols(env_of(&[
+                (TRACES_PROTOCOL_VAR, "zipkin"),
+                (METRICS_PROTOCOL_VAR, "grpc"),
+                (GENERIC_PROTOCOL_VAR, "thrift"),
+            ])),
+            [(TRACES_PROTOCOL_VAR, "zipkin".to_owned())]
+        );
+    }
+
+    #[test]
+    fn rejected_protocols_cuts_long_values() {
+        let long = "x".repeat(100);
+        let rejected = rejected_protocols(env_of(&[(GENERIC_PROTOCOL_VAR, &long)]));
+        assert_eq!(rejected[0].1.len(), 32);
+    }
+
+    #[test]
+    fn grpc_uses_tls_follows_the_scheme() {
+        assert!(!grpc_uses_tls(None, false));
+        assert!(!grpc_uses_tls(Some("http://collector:4317"), false));
+        assert!(grpc_uses_tls(Some("https://collector:4317"), true));
+        assert!(grpc_uses_tls(Some("HTTPS://collector:4317"), false));
+        assert!(grpc_uses_tls(Some("collector:4317"), false));
+        assert!(!grpc_uses_tls(Some("collector:4317"), true));
+    }
+
+    #[tokio::test]
+    async fn builds_grpc_exporters_with_tls_config() {
+        let tls = || ClientTlsConfig::new().with_native_roots();
+        assert!(
+            SpanExporter::builder()
+                .with_tonic()
+                .with_tls_config(tls())
+                .with_endpoint("http://localhost:4317")
+                .build()
+                .is_ok()
+        );
+        assert!(
+            with_system_roots(MetricExporter::builder().with_tonic(), true)
+                .with_endpoint("https://localhost:4317")
+                .build()
+                .is_ok()
         );
     }
 
