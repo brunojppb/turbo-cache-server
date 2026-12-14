@@ -47,7 +47,7 @@ opentelemetry-otlp = { version = "0.33.0", default-features = false, features = 
   "http-json",
   "reqwest-client",
   "reqwest-rustls",
-  "tls-ring",
+  "tls-aws-lc",
   "tls-webpki-roots",
 ] }
 opentelemetry-semantic-conventions = { version = "0.33.0", features = [
