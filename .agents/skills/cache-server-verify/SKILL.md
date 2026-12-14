@@ -24,7 +24,7 @@ From the repository root:
 
 ```sh
 cargo fmt --all -- --check
-cargo clippy --locked -- -D warnings
+cargo clippy --locked --all-targets -- -D warnings
 cargo test --all-features --locked
 ```
 

@@ -569,8 +569,9 @@ sequenceDiagram
 
 ## Development
 
-Turbo Cache Server requires [Rust](https://www.rust-lang.org/) 1.75 or above. To
-setup your environment, use the rustup script as recommended by the
+Turbo Cache Server uses the Rust toolchain in `rust-toolchain.toml`. Rustup reads
+that file and installs the pinned toolchain on the first cargo command. To set up
+your environment, use the rustup script from the
 [Rust docs](https://www.rust-lang.org/learn/get-started):
 
 ```shell
@@ -620,7 +621,7 @@ both `S3_ACCESS_KEY` and `S3_SECRET_KEY` in the `.env` file.
 To execute the test suite, run:
 
 ```shell
-cargo test
+cargo test --all-features --locked
 ```
 
 While running our end-to-end tests, you might run into the following error:
