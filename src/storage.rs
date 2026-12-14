@@ -263,7 +263,9 @@ mod tests {
     /// from up to three tokens of `TOKENS`. Run: `cargo test --locked --lib artifact_key_namespace`.
     #[test]
     fn artifact_key_namespace() {
-        const TOKENS: [&str; 8] = ["a", ".", "%2e", "%", "/", "\\", "?", "#"];
+        const TOKENS: [&str; 12] = [
+            "a", ".", "%2e", "%", "/", "\\", "?", "#", "-", "_", "A", "0",
+        ];
         const MAX_TOKENS: usize = 3;
         let bucket_url = "https://s3.example.test/bucket";
 
@@ -314,6 +316,16 @@ mod tests {
             }
         }
         assert!(seen.len() > 1000, "the sweep accepted too few ids");
+    }
+
+    #[test]
+    fn longest_accepted_key_fits_in_s3() {
+        let id = ArtifactId::new(
+            "a".repeat(crate::domain::MAX_TEAM_LEN),
+            "a".repeat(crate::domain::MAX_HASH_LEN),
+        )
+        .expect("longest ids are accepted");
+        assert!(object_path(&id).len() - 1 <= 1024);
     }
 
     /// The bucket holds the parsed number, not the bytes the client sent.

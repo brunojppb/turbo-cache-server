@@ -332,6 +332,8 @@ export TURBO_TEAM="your-team-name"
 export TURBO_TOKEN="secret-turbo-token"
 ```
 
+The server accepts a team of ASCII letters, digits, `-`, `_` and `.`, up to 255 bytes. It accepts a hash of the same characters, up to 128 bytes. Other values get 400 on upload and 404 on download, which Turborepo treats as a cache miss. The rule lives in `src/domain.rs`.
+
 ## Managing Cache Storage with Lifecycle Rules
 
 As your cache grows over time, you may want to automatically expire old cache entries to control storage usage and costs. Since Turbo Cache Server uses S3-compatible storage, you can configure bucket lifecycle rules to automatically delete objects after a specified period.
