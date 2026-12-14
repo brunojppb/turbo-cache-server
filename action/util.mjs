@@ -71,41 +71,79 @@ export function isProcessRunning(pid) {
 }
 
 /**
- * Sleep for the given time in milliseconds
+ * Sleep for the given time in milliseconds.
+ * Resolves early when the signal aborts.
  * @param {number} timeInMills
+ * @param {AbortSignal} [signal]
  */
-export function sleep(timeInMills) {
-  return new Promise((resolve) => setTimeout(resolve, timeInMills));
+export function sleep(timeInMills, signal) {
+  return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve();
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, timeInMills);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 /**
- * Check if the server is healthy by polling the health endpoint
- * @param {string} host - The host to check
- * @param {string} port - The port to check
- * @param {number} retries - Maximum number of retry attempts
+ * Build the health check URL for a server host and port.
+ * Wildcard and empty hosts map to loopback. IPv6 hosts get brackets.
+ * @param {string | undefined} host
+ * @param {string | number} port
+ * @returns {string}
+ */
+export function healthUrl(host, port) {
+  let target = (host ?? "").replace(/^\[|\]$/g, "");
+  if (target === "" || target === "0.0.0.0") {
+    target = "127.0.0.1";
+  } else if (target === "::") {
+    target = "::1";
+  }
+  if (target.includes(":")) {
+    target = `[${target}]`;
+  }
+  return `http://${target}:${port}/management/health`;
+}
+
+/**
+ * Check if the server is healthy by polling the health endpoint.
+ * Returns false at once when the signal aborts.
+ * @param {string} url - The health check URL
+ * @param {{ retries?: number, signal?: AbortSignal }} [options]
  * @returns {Promise<boolean>} true if health check passes, false otherwise
  */
-export async function checkHealth(host, port, retries = 20) {
-  const url = `http://${host}:${port}/management/health`;
+export async function checkHealth(url, { retries = 20, signal } = {}) {
   let attempt = 0;
   let backoff = 100; // Start with 100ms
 
   while (attempt < retries) {
+    if (signal?.aborted) {
+      return false;
+    }
     try {
+      const timeout = AbortSignal.timeout(2000); // 2s timeout per request
       const response = await fetch(url, {
         method: "GET",
-        signal: AbortSignal.timeout(2000), // 2s timeout per request
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       });
 
       if (response.ok) {
         return true;
       }
     } catch (error) {
-      // Connection refused, timeout, etc - server not ready yet
-      // Continue to next attempt
+      // Connection refused, timeout, abort - try again unless aborted
     }
 
-    await sleep(backoff);
+    await sleep(backoff, signal);
     backoff = Math.min(backoff * 2, 2000); // Cap at 2s
     attempt++;
   }
