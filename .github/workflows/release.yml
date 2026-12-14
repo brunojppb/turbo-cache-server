@@ -145,39 +145,43 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PRERELEASE: ${{ steps.channel.outputs.prerelease }}
         run: |
-          PREV_TAG=$(gh release list --limit 1 --json tagName --jq '.[0].tagName // empty')
+          list_flags=(--limit 1 --json tagName --jq '.[0].tagName // empty')
+          if [ "$PRERELEASE" = "false" ]; then
+            list_flags+=(--exclude-pre-releases)
+          fi
+          PREV_TAG=$(gh release list "${list_flags[@]}")
 
           NOTES_FILE=$(mktemp)
-          echo "## What's Changed" > "$NOTES_FILE"
-          echo "" >> "$NOTES_FILE"
-
-          if [ -n "$PREV_TAG" ]; then
-            git log "${PREV_TAG}..${CACHE_SERVER_VERSION}" \
-              --pretty=format:"* %s (%h)" \
-              --grep="^Release " --invert-grep >> "$NOTES_FILE"
-            echo "" >> "$NOTES_FILE"
-            echo "" >> "$NOTES_FILE"
-            echo "**Full Changelog**: https://github.com/${{ github.repository }}/compare/${PREV_TAG}...${CACHE_SERVER_VERSION}" >> "$NOTES_FILE"
-          else
-            git log "${CACHE_SERVER_VERSION}" \
-              --pretty=format:"* %s (%h)" >> "$NOTES_FILE"
-          fi
-
-          echo "" >> "$NOTES_FILE"
-          echo "" >> "$NOTES_FILE"
-          echo "## Downloads" >> "$NOTES_FILE"
-          echo "" >> "$NOTES_FILE"
-          echo "Prebuilt binaries for running \`decay\` without Docker (e.g. as a systemd service)." >> "$NOTES_FILE"
-          echo "The Linux binaries are statically linked (musl) and run on any modern x86-64/ARM64 Linux distro." >> "$NOTES_FILE"
-          echo "" >> "$NOTES_FILE"
-          echo "| Platform | Architecture | Asset |" >> "$NOTES_FILE"
-          echo "| --- | --- | --- |" >> "$NOTES_FILE"
           DOWNLOAD_URL="https://github.com/${{ github.repository }}/releases/download/${CACHE_SERVER_VERSION}"
-          echo "| Linux (musl) | x86-64 | [decay-x86_64-unknown-linux-musl](${DOWNLOAD_URL}/decay-x86_64-unknown-linux-musl) |" >> "$NOTES_FILE"
-          echo "| Linux (musl) | ARM64 | [decay-aarch64-unknown-linux-musl](${DOWNLOAD_URL}/decay-aarch64-unknown-linux-musl) |" >> "$NOTES_FILE"
-          echo "| macOS | Apple Silicon (ARM64) | [decay-aarch64-apple-darwin](${DOWNLOAD_URL}/decay-aarch64-apple-darwin) |" >> "$NOTES_FILE"
-          echo "" >> "$NOTES_FILE"
-          echo "Verify a download against \`SHA256SUMS\`, e.g. \`sha256sum -c SHA256SUMS --ignore-missing\`." >> "$NOTES_FILE"
+          {
+            echo "## What's Changed"
+            echo ""
+            if [ -n "$PREV_TAG" ]; then
+              git log "${PREV_TAG}..${CACHE_SERVER_VERSION}" \
+                --pretty=format:"* %s (%h)" \
+                --grep="^Release " --invert-grep
+              echo ""
+              echo ""
+              echo "**Full Changelog**: https://github.com/${{ github.repository }}/compare/${PREV_TAG}...${CACHE_SERVER_VERSION}"
+            else
+              git log "${CACHE_SERVER_VERSION}" \
+                --pretty=format:"* %s (%h)"
+            fi
+            echo ""
+            echo ""
+            echo "## Downloads"
+            echo ""
+            echo "Prebuilt binaries for running \`decay\` without Docker (e.g. as a systemd service)."
+            echo "The Linux binaries are statically linked (musl) and run on any modern x86-64/ARM64 Linux distro."
+            echo ""
+            echo "| Platform | Architecture | Asset |"
+            echo "| --- | --- | --- |"
+            echo "| Linux (musl) | x86-64 | [decay-x86_64-unknown-linux-musl](${DOWNLOAD_URL}/decay-x86_64-unknown-linux-musl) |"
+            echo "| Linux (musl) | ARM64 | [decay-aarch64-unknown-linux-musl](${DOWNLOAD_URL}/decay-aarch64-unknown-linux-musl) |"
+            echo "| macOS | Apple Silicon (ARM64) | [decay-aarch64-apple-darwin](${DOWNLOAD_URL}/decay-aarch64-apple-darwin) |"
+            echo ""
+            echo "Verify a download against \`SHA256SUMS\`, e.g. \`sha256sum -c SHA256SUMS --ignore-missing\`."
+          } > "$NOTES_FILE"
 
           flags=()
           if [ "$PRERELEASE" = "true" ]; then
