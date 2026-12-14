@@ -131,12 +131,17 @@ pub fn settings_from(
         .transpose()?;
 
     let secret = |name| read(&lookup, name).map(SecretString::from);
+    let s3_access_key = secret("S3_ACCESS_KEY");
+    let s3_secret_key = secret("S3_SECRET_KEY");
+    if s3_access_key.is_some() != s3_secret_key.is_some() {
+        return Err(SettingsError::HalfSetS3Keys);
+    }
 
     Ok(AppSettings {
         host: read(&lookup, "HOST").unwrap_or_else(|| "127.0.0.1".to_owned()),
         port,
-        s3_access_key: secret("S3_ACCESS_KEY"),
-        s3_secret_key: secret("S3_SECRET_KEY"),
+        s3_access_key,
+        s3_secret_key,
         s3_region: read(&lookup, "S3_REGION").unwrap_or_else(|| "eu-central-1".to_owned()),
         s3_endpoint: read(&lookup, "S3_ENDPOINT"),
         // Artifacts are scoped by the "TURBO_TEAM" name sent by Turborepo,
@@ -256,6 +261,31 @@ mod tests {
             .err()
             .unwrap();
         assert!(!e.to_string().contains("nope"));
+    }
+
+    #[test]
+    fn only_access_key_is_an_error() {
+        let e = settings_from(env(&[("S3_ACCESS_KEY", "x")])).err();
+        assert_eq!(e, Some(SettingsError::HalfSetS3Keys));
+    }
+
+    #[test]
+    fn only_secret_key_is_an_error() {
+        let e = settings_from(env(&[("S3_SECRET_KEY", "x")])).err();
+        assert_eq!(e, Some(SettingsError::HalfSetS3Keys));
+    }
+
+    #[test]
+    fn one_s3_key_with_the_other_empty_is_an_error() {
+        let e = settings_from(env(&[("S3_ACCESS_KEY", "x"), ("S3_SECRET_KEY", "")])).err();
+        assert_eq!(e, Some(SettingsError::HalfSetS3Keys));
+    }
+
+    #[test]
+    fn half_set_error_names_both_variables() {
+        let msg = SettingsError::HalfSetS3Keys.to_string();
+        assert!(msg.contains("S3_ACCESS_KEY"));
+        assert!(msg.contains("S3_SECRET_KEY"));
     }
 
     #[test]
