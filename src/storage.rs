@@ -5,7 +5,8 @@ use std::{fmt, io};
 use futures::{Stream, StreamExt, stream};
 use s3::{Bucket, Region, creds::Credentials, error::S3Error, request::ResponseDataStream};
 use secrecy::ExposeSecret;
-use tokio::io::AsyncRead;
+use tokio_util::bytes::Bytes;
+use tokio_util::io::StreamReader;
 
 use crate::app_settings::{AppSettings, S3ServerSideEncryption};
 use crate::domain::{ArtifactId, ArtifactMetadata};
@@ -41,19 +42,59 @@ fn timed_out() -> S3Error {
     ))
 }
 
-/// Ends the stream with an error when the next chunk takes longer than `idle`.
-fn with_idle_timeout<S, T>(inner: S, idle: Duration) -> impl Stream<Item = Result<T, S3Error>>
+fn client_timed_out() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::TimedOut,
+        "the client sent no data within the time limit",
+    )
+}
+
+/// Marks a read error as coming from the client body, not from S3.
+#[derive(Debug)]
+struct UploadBodyError(io::Error);
+
+impl fmt::Display for UploadBodyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for UploadBodyError {}
+
+/// Ends the stream with `on_timeout()` when the next chunk takes longer than `idle`.
+fn with_idle_timeout<S, T, E>(
+    inner: S,
+    idle: Duration,
+    on_timeout: fn() -> E,
+) -> impl Stream<Item = Result<T, E>>
 where
-    S: Stream<Item = Result<T, S3Error>> + Unpin,
+    S: Stream<Item = Result<T, E>> + Unpin,
 {
     stream::unfold(Some(inner), move |state| async move {
         let mut inner = state?;
         match tokio::time::timeout(idle, inner.next()).await {
             Ok(Some(item)) => Some((item, Some(inner))),
             Ok(None) => None,
-            Err(_) => Some((Err(timed_out()), None)),
+            Err(_) => Some((Err(on_timeout()), None)),
         }
     })
+}
+
+/// Returns the client read error when `error` carries the marker.
+fn upload_body_error(error: io::Error) -> Result<io::Error, io::Error> {
+    if !error
+        .get_ref()
+        .is_some_and(|inner| inner.is::<UploadBodyError>())
+    {
+        return Err(error);
+    }
+    match error
+        .into_inner()
+        .map(|inner| inner.downcast::<UploadBodyError>())
+    {
+        Some(Ok(marked)) => Ok(marked.0),
+        _ => unreachable!("the marker was checked above"),
+    }
 }
 
 fn object_path(id: &ArtifactId) -> String {
@@ -93,6 +134,8 @@ pub enum StorageError {
     Unreachable(S3Error),
     /// Any other failure inside the S3 client (signing, parsing a response).
     Failed(S3Error),
+    /// The client body ended in an error or stopped sending data.
+    UploadBody(io::Error),
 }
 
 impl StorageError {
@@ -114,6 +157,9 @@ impl fmt::Display for StorageError {
             Self::Rejected { status } => write!(f, "S3 rejected the request (HTTP {status})"),
             Self::Unreachable(error) => write!(f, "S3 could not be reached: {error}"),
             Self::Failed(error) => write!(f, "S3 request failed: {error}"),
+            Self::UploadBody(error) => {
+                write!(f, "reading the upload from the client failed: {error}")
+            }
         }
     }
 }
@@ -124,6 +170,7 @@ impl std::error::Error for StorageError {
             Self::NotFound => None,
             Self::Throttled { .. } | Self::Rejected { .. } => None,
             Self::Unreachable(error) | Self::Failed(error) => Some(error),
+            Self::UploadBody(error) => Some(error),
         }
     }
 }
@@ -227,7 +274,7 @@ impl Storage {
                 .map_err(|_| StorageError::Unreachable(timed_out()))??;
         let status_code = file.status_code;
         Ok(ResponseDataStream::new(
-            Box::pin(with_idle_timeout(file, idle)),
+            Box::pin(with_idle_timeout(file, idle, timed_out)),
             status_code,
         ))
     }
@@ -245,16 +292,26 @@ impl Storage {
     /// Streams the given data to the S3 bucket under the given path.
     /// Each metadata key-value pair is persisted as S3 user metadata
     /// (x-amz-meta-*) so it can be retrieved on subsequent HEADs.
-    #[tracing::instrument(name = "put S3 file stream", skip(self, id, reader, metadata))]
-    pub async fn put_file_stream<R>(
+    ///
+    /// Ends with `UploadBody` when the body fails or stalls for `stream_idle`.
+    #[tracing::instrument(name = "put S3 file stream", skip(self, id, body, metadata))]
+    pub async fn put_file_stream<S>(
         &self,
         id: &ArtifactId,
-        reader: &mut R,
+        body: S,
         metadata: &ArtifactMetadata,
     ) -> Result<(), StorageError>
     where
-        R: AsyncRead + Unpin,
+        S: Stream<Item = io::Result<Bytes>> + Unpin,
     {
+        let body = Box::pin(with_idle_timeout(
+            body,
+            self.timeouts.stream_idle,
+            client_timed_out,
+        ))
+        .map(|chunk| chunk.map_err(|e| io::Error::new(e.kind(), UploadBodyError(e))));
+        let mut reader = StreamReader::new(body);
+
         let path = object_path(id);
         let mut builder = self.bucket.put_object_stream_builder(path);
 
@@ -270,8 +327,14 @@ impl Storage {
                 .expect("Invalid metadata value");
         }
 
-        builder.execute_stream(reader).await?;
-        Ok(())
+        match builder.execute_stream(&mut reader).await {
+            Ok(_) => Ok(()),
+            Err(S3Error::Io(error)) => Err(match upload_body_error(error) {
+                Ok(inner) => StorageError::UploadBody(inner),
+                Err(error) => StorageError::from(S3Error::Io(error)),
+            }),
+            Err(error) => Err(error.into()),
+        }
     }
 }
 
@@ -476,6 +539,8 @@ mod tests {
         StallBody,
         /// Never answers.
         StallHeaders,
+        /// Reads the request body and answers `200 OK` with an `ETag`.
+        Accept,
     }
 
     /// Starts a fake S3 on loopback and returns its endpoint.
@@ -490,7 +555,13 @@ mod tests {
                 std::thread::spawn(move || {
                     let mut reader = BufReader::new(stream.try_clone().unwrap());
                     let mut line = String::new();
+                    let mut content_length = 0usize;
                     while reader.read_line(&mut line).unwrap_or(0) > 2 {
+                        if let Some(value) =
+                            line.to_ascii_lowercase().strip_prefix("content-length:")
+                        {
+                            content_length = value.trim().parse().unwrap_or(0);
+                        }
                         line.clear();
                     }
                     match behavior {
@@ -511,6 +582,13 @@ mod tests {
                             std::thread::sleep(Duration::from_secs(30));
                         }
                         FakeS3::StallHeaders => std::thread::sleep(Duration::from_secs(30)),
+                        FakeS3::Accept => {
+                            let mut body = vec![0; content_length];
+                            let _ = std::io::Read::read_exact(&mut reader, &mut body);
+                            let _ = stream.write_all(
+                                b"HTTP/1.1 200 OK\r\nETag: \"e\"\r\nContent-Length: 0\r\n\r\n",
+                            );
+                        }
                     }
                 });
             }
@@ -570,6 +648,46 @@ mod tests {
         let error = read_all(&storage).await.unwrap_err();
 
         assert!(error.to_string().contains("time limit"), "{error}");
+    }
+
+    async fn upload(
+        storage: &Storage,
+        body: impl Stream<Item = io::Result<tokio_util::bytes::Bytes>> + Unpin,
+    ) -> Result<(), StorageError> {
+        storage
+            .put_file_stream(&artifact(), body, &ArtifactMetadata::default())
+            .await
+    }
+
+    #[tokio::test]
+    async fn stops_an_upload_when_the_client_stalls() {
+        let storage = storage_for(start_fake_s3(FakeS3::Accept), SHORT);
+        let body = stream::iter([Ok(tokio_util::bytes::Bytes::from_static(b"x"))])
+            .chain(stream::pending());
+
+        let result = tokio::time::timeout(Duration::from_secs(5), upload(&storage, body))
+            .await
+            .expect("the upload should end within the time limit");
+
+        let error = result.unwrap_err();
+        assert!(matches!(error, StorageError::UploadBody(_)), "{error:?}");
+        assert!(error.to_string().contains("time limit"), "{error}");
+        assert!(!error.is_retryable());
+    }
+
+    #[tokio::test]
+    async fn finishes_an_upload_that_keeps_sending() {
+        let storage = storage_for(start_fake_s3(FakeS3::Accept), SHORT);
+        let body = stream::unfold(0, |n| async move {
+            if n == 4 {
+                return None;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            Some((Ok(tokio_util::bytes::Bytes::from_static(b"x")), n + 1))
+        })
+        .boxed();
+
+        upload(&storage, body).await.unwrap();
     }
 
     /// Storage ends up in tracing spans, which record it through `Debug`.

@@ -1,4 +1,7 @@
-use tokio::io::AsyncRead;
+use std::io;
+
+use futures::Stream;
+use tokio_util::bytes::Bytes;
 
 use crate::{
     cache_metrics::{CacheMetrics, CacheOperation, CacheResult},
@@ -17,13 +20,13 @@ impl ArtifactCache {
         Self { storage, metrics }
     }
 
-    pub async fn put<R: AsyncRead + Unpin>(
+    pub async fn put<S: Stream<Item = io::Result<Bytes>> + Unpin>(
         &self,
         id: &ArtifactId,
-        reader: &mut R,
+        body: S,
         metadata: &ArtifactMetadata,
     ) -> Result<(), StorageError> {
-        let result = self.storage.put_file_stream(id, reader, metadata).await;
+        let result = self.storage.put_file_stream(id, body, metadata).await;
         self.metrics
             .record(CacheOperation::Put, CacheResult::of_store(&result));
         result

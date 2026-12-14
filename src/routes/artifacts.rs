@@ -6,7 +6,6 @@ use actix_web::{
 };
 use futures::StreamExt;
 use serde::Serialize;
-use tokio_util::io::StreamReader;
 
 use crate::{
     artifact_cache::ArtifactCache,
@@ -143,10 +142,9 @@ pub async fn put_file(
 
     let metadata = metadata_from_request(&req);
 
-    let io_stream = body.map(|chunk| chunk.map_err(std::io::Error::other));
-    let mut reader = StreamReader::new(io_stream);
+    let body = body.map(|chunk| chunk.map_err(std::io::Error::other));
 
-    match cache.put(&artifact_info, &mut reader, &metadata).await {
+    match cache.put(&artifact_info, body, &metadata).await {
         Ok(_) => {
             let artifact = Artifact {
                 filename: artifact_info.hash.clone(),
