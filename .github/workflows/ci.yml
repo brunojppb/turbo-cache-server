@@ -12,6 +12,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: node --test action/util.test.mjs
       - run: python3 .github/scripts/test-set-version.py
+      - run: python3 .github/scripts/test-check-rust-version.py
+      - run: python3 .github/scripts/check-rust-version.py
 
   lint:
     name: lint

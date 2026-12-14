@@ -655,8 +655,8 @@ docker build -t decay .
 docker buildx build --target artifact --output type=local,dest=out .
 ```
 
-CI reads the Rust version from `rust-toolchain.toml`; keep the standalone
-`RUST_VERSION` default in `Dockerfile` aligned when updating the toolchain.
+CI reads the Rust version from `rust-toolchain.toml`. CI fails when the
+standalone `RUST_VERSION` default in `Dockerfile` differs from it.
 Cross-platform source builds need a matching native builder or QEMU; release CI
 uses native runners. `Dockerfile.release` is for packaging an already-built
 `linux/amd64/decay` and `linux/arm64/decay` context, without compilation.
