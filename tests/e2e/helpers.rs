@@ -36,7 +36,7 @@ pub async fn spawn_app(config: Option<TestAppConfig>) -> TestApp {
 
     let listener = TcpListener::bind("127.0.0.1:0").expect("Failed to bind to local address");
     let port = listener.local_addr().unwrap().port();
-    let mut app_settings = get_settings();
+    let mut app_settings = get_settings().expect("test settings should be valid");
     let bucket_name = "mock_bucket".to_owned();
 
     let config = config.unwrap_or_default();

@@ -33,7 +33,13 @@ async fn main() -> Result<(), std::io::Error> {
     // The returned SystemMetrics struct must be kept alive for the application lifetime
     let _system_metrics = init_system_metrics(PKG_NAME, service_name, PKG_VERSION);
 
-    let app_settings = get_settings();
+    let app_settings = match get_settings() {
+        Ok(settings) => settings,
+        Err(e) => {
+            eprintln!("Invalid configuration: {e}");
+            std::process::exit(1);
+        }
+    };
 
     let address = format!("{}:{}", app_settings.host, app_settings.port);
     let listener = TcpListener::bind(address)?;
