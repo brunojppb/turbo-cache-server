@@ -109,7 +109,10 @@ docker run \
   ghcr.io/brunojppb/turbo-cache-server:latest
 ```
 
-The image runs as UID/GID 65532, and the image filesystem is read-only to that user. To write log files, set `LOGS_DIRECTORY` to a mounted volume that UID 65532 can write.
+The image runs as UID/GID 65532. To write log files, set `LOGS_DIRECTORY=/logs`
+and mount a volume there, for example `-e LOGS_DIRECTORY=/logs -v
+decay-logs:/logs`. In Kubernetes, set `securityContext.fsGroup: 65532` for a
+persistent volume.
 
 ## Authentication
 
@@ -685,7 +688,9 @@ macOS still uses a separate GitHub Actions Cargo cache; it is subject to GitHub'
 seven-day inactivity eviction and may rebuild dependencies after several idle
 weeks. GHCR layer caching applies to the Linux Docker builds.
 
-Release images carry `ghcr.io/brunojppb/turbo-cache-server:<version>` for every release. They carry `:latest` only for a stable version. A version that already has a tag fails before any build.
+Release images carry `ghcr.io/brunojppb/turbo-cache-server:<version>` for every
+release. They carry `:latest` only for a stable version. The release fails
+before it pushes any image when the tag already exists.
 The macOS download is now `decay-aarch64-apple-darwin`, and the Action bundles
 `decay-darwin-arm64`. Intel macOS and the universal download are discontinued;
 older release tags remain available for Intel users.
