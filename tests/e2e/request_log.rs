@@ -44,6 +44,33 @@ async fn logs_one_request_record_per_request() {
 }
 
 #[tokio::test]
+async fn storage_spans_do_not_record_the_storage_client() {
+    let app = spawn_app(None).await;
+    let hash = unique_hash("storage-probe");
+
+    reqwest::get(format!(
+        "{}/v8/artifacts/{}?slug=mock-team",
+        app.address, hash
+    ))
+    .await
+    .expect("Failed to GET artifact");
+
+    let lines = wait_for_log_line(&[END_MARKER, &hash], LOG_TIMEOUT).await;
+
+    let storage_lines: Vec<_> = lines
+        .iter()
+        .filter(|line| line.contains("S3 FILE") && line.contains(&hash))
+        .collect();
+    assert!(!storage_lines.is_empty(), "no storage span record");
+    for line in storage_lines {
+        assert!(
+            !line.contains("bucket_name"),
+            "storage client in span: {line}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn root_span_bounds_client_values() {
     let app = spawn_app(None).await;
     let hash = unique_hash("bound-probe");
