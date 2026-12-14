@@ -7,7 +7,7 @@ description: Use when changing ArtifactId::new, is_key_segment, object_path, how
 
 ## Property
 
-Every `ArtifactId` that `ArtifactId::new` accepts maps to exactly one S3 object key, `/<team>/<hash>`. The request URL for that key stays inside the bucket. No two accepted ids share a key.
+Every `ArtifactId` that `ArtifactId::new` accepts maps to exactly one S3 object key, `/<team>/<hash>`. The request URL for that key stays inside the bucket. No two accepted ids share a key. The longest key fits the S3 limit of 1024 bytes.
 
 A break lets one team read or overwrite the artifacts of another team, or reach outside the bucket path.
 
@@ -22,20 +22,22 @@ It runs in about one second after the first build. The test is `storage::tests::
 ## Scope
 
 - The tool is an exhaustive sweep, not a prover. Kani is not installed here, and string formatting and URL parsing are poor fits for it.
-- The sweep builds values from up to 3 tokens of `a`, `.`, `%2e`, `%`, `/`, `\`, `?`, `#`. That is 585 values for `team` and for `hash`, so about 342,000 pairs.
+- The sweep builds values from up to 3 tokens of `a`, `.`, `%2e`, `%`, `/`, `\`, `?`, `#`, `-`, `_`, `A`, `0`. That is 1,885 values for `team` and for `hash`, so about 3.55 million pairs.
+- `ArtifactId::new` accepts only ASCII letters, digits, `-`, `_` and `.`. It rejects `""`, `.` and `..`. The team has at most 255 bytes. The hash has at most 128 bytes.
+- The test `storage::tests::longest_accepted_key_fits_in_s3` builds the longest id. It asserts that the key has at most 1024 bytes.
 - For each accepted pair the test calls the real `ArtifactId::new` and `object_path`. It then builds the URL the way `rust-s3` 0.39 does: `s3::signing::uri_encode` on the path, then `url::Url::parse`.
 - It asserts three path segments with the first one equal to the bucket name. It asserts the same host and no query or fragment. It asserts that no two pairs give the same key.
-- Not covered: values longer than 3 tokens, other characters, non-ASCII input, how S3 itself treats a key, and what the HTTP route does before it calls `ArtifactId::new`.
+- Not covered: values longer than 3 tokens, characters outside the tokens, non-ASCII input, how S3 itself treats a key, and what the HTTP route does before it calls `ArtifactId::new`.
 
 ## Known result
 
 The current code passes. Broken variants that the test catches:
 
 - `is_key_segment` without `".."`. Counterexample: team `a`, hash `..` resolves to `/bucket/`.
-- `is_key_segment` without the `/` and `\` check. Counterexample: team `a`, hash `/` resolves to `/bucket/a//`.
+- `is_key_segment` without the alphabet check. Counterexample: team `a`, hash `/` resolves to `/bucket/a//`.
 - `object_path` that drops the middle `/`. Counterexample: team `a`, hash `a` resolves to `/bucket/aa`, which has two segments.
 
-One variant passes: `is_key_segment` without the `\` check alone. `rust-s3` encodes `\` as `%5C`, so the URL stays in the bucket. The `\` check is a second layer for a different URL builder. Keep it.
+One variant passes the sweep: an alphabet that also allows `\`. `rust-s3` encodes `\` as `%5C`, so the URL stays in the bucket. The unit test `rejects_values_that_change_the_object_path` in `src/domain.rs` catches it. Keep the narrow alphabet for a different URL builder.
 
 ## When a check fails
 
@@ -48,8 +50,8 @@ One variant passes: `is_key_segment` without the `\` check alone. `rust-s3` enco
 
 Covered code:
 
-- `ArtifactId::new` and `is_key_segment` in `src/domain.rs`
+- `ArtifactId::new`, `is_key_segment`, `MAX_TEAM_LEN` and `MAX_HASH_LEN` in `src/domain.rs`
 - `object_path` in `src/storage.rs`
 - `Request::url` and `signing::uri_encode` in `rust-s3` 0.39
 
-Last confirmed at commit `5f79dc1`. Move this commit forward only after you confirm that the test still follows the covered code at the new commit.
+Last confirmed at commit `a214fad`. Move this commit forward only after you confirm that the test still follows the covered code at the new commit.
