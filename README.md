@@ -110,9 +110,9 @@ docker run \
 ```
 
 The image runs as UID/GID 65532. To write log files, set `LOGS_DIRECTORY=/logs`
-and mount a volume there, for example `-e LOGS_DIRECTORY=/logs -v
-decay-logs:/logs`. In Kubernetes, set `securityContext.fsGroup: 65532` for a
-persistent volume.
+and mount a volume there, for example
+`-e LOGS_DIRECTORY=/logs -v decay-logs:/logs`. In Kubernetes, set
+`securityContext.fsGroup: 65532` for a persistent volume.
 
 ## Authentication
 
