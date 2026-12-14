@@ -1,5 +1,10 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use wiremock::{
+    Mock, ResponseTemplate,
+    matchers::{method, path},
+};
+
 use crate::helpers::{spawn_app, wait_for_log_line};
 
 const END_MARKER: &str = "[HTTP REQUEST - END]";
@@ -38,7 +43,7 @@ async fn logs_one_request_record_per_request() {
     assert!(
         !lines
             .iter()
-            .any(|line| line.contains("actix_web::middleware::logger")),
+            .any(|line| line.contains(&hash) && line.contains("actix_web::middleware::logger")),
         "the actix access log must not write records"
     );
 }
@@ -56,6 +61,35 @@ async fn storage_spans_do_not_record_the_storage_client() {
     .expect("Failed to GET artifact");
 
     let lines = wait_for_log_line(&[END_MARKER, &hash], LOG_TIMEOUT).await;
+
+    let put_hash = unique_hash("storage-put-probe");
+    Mock::given(method("PUT"))
+        .and(path(format!("/{}/mock-team/{}", app.bucket_name, put_hash)))
+        .respond_with(ResponseTemplate::new(201))
+        .mount(&app.storage_server)
+        .await;
+    let put = reqwest::Client::new()
+        .put(format!(
+            "{}/v8/artifacts/{}?slug=mock-team",
+            app.address, put_hash
+        ))
+        .body("artifact")
+        .send()
+        .await
+        .expect("Failed to PUT artifact");
+    assert!(put.status().is_success());
+    let put_lines = wait_for_log_line(&[END_MARKER, &put_hash], LOG_TIMEOUT).await;
+    let put_storage: Vec<_> = put_lines
+        .iter()
+        .filter(|line| line.contains("PUT S3 FILE STREAM") && line.contains(&put_hash))
+        .collect();
+    assert!(!put_storage.is_empty(), "no PUT storage span record");
+    for line in put_storage {
+        assert!(
+            !line.contains("bucket_name"),
+            "storage client in span: {line}"
+        );
+    }
 
     let storage_lines: Vec<_> = lines
         .iter()
@@ -99,7 +133,7 @@ async fn root_span_bounds_client_values() {
     assert!(end_line.contains("\"http.route\":\"/v8/artifacts/{hash}\""));
     assert!(end_line.contains(&format!("\"http.user_agent\":\"{}\"", "u".repeat(256))));
 
-    for line in &lines {
+    for line in lines.iter().filter(|line| line.contains(&hash)) {
         assert!(!line.contains("QMARKER"), "query string reached the log");
         for c in ["u", "h", "f"] {
             assert!(
@@ -133,5 +167,9 @@ async fn health_check_writes_no_span() {
     assert!(
         !lines.iter().any(|line| line.contains("HEALTH CHECK")),
         "the health check handler must not write a span"
+    );
+    assert!(
+        !lines.iter().any(|line| line.contains("/management/health")),
+        "the health check must not get a request span"
     );
 }

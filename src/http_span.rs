@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 
+use actix_web::http::Version;
 use actix_web::{Error, HttpMessage, body::MessageBody, dev::ServiceRequest, dev::ServiceResponse};
 use tracing::{Span, field::Empty};
 use tracing_actix_web::{DefaultRootSpanBuilder, RequestId, RootSpanBuilder};
@@ -14,6 +15,18 @@ fn bounded(value: &str) -> Cow<'_, str> {
     match value.char_indices().nth(MAX_LOGGED_CHARS) {
         Some((end, _)) => Cow::Owned(value[..end].to_owned()),
         None => Cow::Borrowed(value),
+    }
+}
+
+/// HTTP version as the `tracing-actix-web` default span records it.
+fn http_flavor(version: Version) -> Cow<'static, str> {
+    match version {
+        Version::HTTP_09 => "0.9".into(),
+        Version::HTTP_10 => "1.0".into(),
+        Version::HTTP_11 => "1.1".into(),
+        Version::HTTP_2 => "2.0".into(),
+        Version::HTTP_3 => "3.0".into(),
+        other => format!("{other:?}").into(),
     }
 }
 
@@ -55,7 +68,7 @@ impl RootSpanBuilder for DecayRootSpanBuilder {
             "HTTP request",
             http.method = %bounded(method),
             http.route = %bounded(route),
-            http.flavor = ?request.version(),
+            http.flavor = %http_flavor(request.version()),
             http.scheme = %bounded(connection_info.scheme()),
             http.host = %bounded(connection_info.host()),
             http.client_ip = %bounded(connection_info.realip_remote_addr().unwrap_or("")),
