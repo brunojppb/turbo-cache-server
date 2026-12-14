@@ -873,3 +873,55 @@ async fn accepts_a_tag_of_600_bytes() {
     assert_eq!(response.status(), 201);
     app.storage_server.verify().await;
 }
+
+#[tokio::test]
+async fn uses_team_id_when_slug_is_empty() {
+    let app = spawn_app(None).await;
+
+    Mock::given(path(format!("/{}/team_x/abc123", app.bucket_name)))
+        .and(method("PUT"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&app.storage_server)
+        .await;
+
+    let response = reqwest::Client::new()
+        .put(format!(
+            "{}/v8/artifacts/abc123?slug=&teamId=team_x",
+            app.address
+        ))
+        .body("bytes")
+        .send()
+        .await
+        .expect("Failed to PUT artifact");
+
+    assert_eq!(response.status(), 201);
+    app.storage_server.verify().await;
+}
+
+#[tokio::test]
+async fn rejects_a_non_utf8_tag_longer_than_600_bytes() {
+    let app = spawn_app(None).await;
+    let file_mock = TurboArtifactFileMock::new();
+
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(201))
+        .expect(0)
+        .mount(&app.storage_server)
+        .await;
+
+    let tag = reqwest::header::HeaderValue::from_bytes(&[0xFF; 601]).unwrap();
+    let response = reqwest::Client::new()
+        .put(format!(
+            "{}/v8/artifacts/{}?slug={}",
+            app.address, file_mock.file_hash, file_mock.team
+        ))
+        .header("x-artifact-tag", tag)
+        .body(file_mock.file_bytes.clone())
+        .send()
+        .await
+        .expect("Failed to PUT artifact");
+
+    assert_eq!(response.status(), 400);
+    app.storage_server.verify().await;
+}

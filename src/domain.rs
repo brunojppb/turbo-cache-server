@@ -19,7 +19,7 @@ impl ArtifactId {
 }
 
 /// A non-empty value of ASCII letters, digits, `-`, `_` and `.`, up to `max_len` bytes.
-/// The alphabet keeps the value one URL path segment and safe in S3 user metadata.
+/// The alphabet keeps the value one URL path segment.
 /// URL parsing resolves `.` and `..`, so these could move an object key into
 /// another namespace. The length cap keeps the full key under the S3 limit of 1024 bytes.
 fn is_key_segment(value: &str, max_len: usize) -> bool {

@@ -17,13 +17,13 @@ A break lets one team read or overwrite the artifacts of another team, or reach 
 cargo test --locked --lib artifact_key_namespace
 ```
 
-It runs in about one second after the first build. The test is `storage::tests::artifact_key_namespace` in `src/storage.rs`.
+It runs in a few seconds after the first build. The test is `storage::tests::artifact_key_namespace` in `src/storage.rs`.
 
 ## Scope
 
 - The tool is an exhaustive sweep, not a prover. Kani is not installed here, and string formatting and URL parsing are poor fits for it.
 - The sweep builds values from up to 3 tokens of `a`, `.`, `%2e`, `%`, `/`, `\`, `?`, `#`, `-`, `_`, `A`, `0`. That is 1,885 values for `team` and for `hash`, so about 3.55 million pairs.
-- `ArtifactId::new` accepts only ASCII letters, digits, `-`, `_` and `.`. It rejects `""`, `.` and `..`. The team has at most 255 bytes. The hash has at most 128 bytes.
+- `ArtifactId::new` accepts only ASCII letters, digits, `-`, `_` and `.`. It rejects `""`, `.` and `..`. The team has at most `MAX_TEAM_LEN` bytes. The hash has at most `MAX_HASH_LEN` bytes.
 - The test `storage::tests::longest_accepted_key_fits_in_s3` builds the longest id. It asserts that the key has at most 1024 bytes.
 - For each accepted pair the test calls the real `ArtifactId::new` and `object_path`. It then builds the URL the way `rust-s3` 0.39 does: `s3::signing::uri_encode` on the path, then `url::Url::parse`.
 - It asserts three path segments with the first one equal to the bucket name. It asserts the same host and no query or fragment. It asserts that no two pairs give the same key.
