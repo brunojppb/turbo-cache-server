@@ -1,0 +1,5 @@
+[advisories]
+ignore = [
+  # h2 0.3.27 comes from actix-http 3.23.0, which needs h2 ^0.3. The fix is only in h2 0.4.16. Low severity.
+  { id = "RUSTSEC-2026-0258", reason = "actix-http 3.23.0 requires h2 ^0.3; the fix exists only in 0.4.16" },
+]
