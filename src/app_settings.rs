@@ -76,49 +76,295 @@ pub struct AppSettings {
     pub turbo_token: Option<SecretString>,
 }
 
-pub fn get_settings() -> AppSettings {
-    let port = env::var("PORT")
-        .unwrap_or("8000".to_string())
-        .parse::<u16>()
-        .expect("Could not read PORT from env");
+/// A setting the server cannot start with. Never holds a raw env value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SettingsError {
+    Invalid {
+        name: &'static str,
+        expected: &'static str,
+    },
+    HalfSetS3Keys,
+}
 
-    let host = env::var("HOST").unwrap_or("127.0.0.1".to_owned());
+impl fmt::Display for SettingsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Invalid { name, expected } => {
+                write!(f, "{name} is not valid. Expected {expected}.")
+            }
+            Self::HalfSetS3Keys => write!(
+                f,
+                "Only one of S3_ACCESS_KEY and S3_SECRET_KEY is set. \
+                 Set both, or neither to use the default AWS credentials."
+            ),
+        }
+    }
+}
 
-    let s3_access_key = env::var("S3_ACCESS_KEY").ok().map(SecretString::from);
-    let s3_secret_key = env::var("S3_SECRET_KEY").ok().map(SecretString::from);
-    let s3_region = env::var("S3_REGION").unwrap_or("eu-central-1".to_owned());
-    let s3_endpoint = env::var("S3_ENDPOINT").ok();
-    let s3_use_path_style = env::var("S3_USE_PATH_STYLE")
-        .map(|v| v == "true" || v == "1")
-        .unwrap_or(false);
-    let s3_server_side_encryption = env::var("S3_SERVER_SIDE_ENCRYPTION").ok().map(|v| {
-        v.parse::<S3ServerSideEncryption>()
-            .expect("Invalid S3_SERVER_SIDE_ENCRYPTION value")
-    });
+impl std::error::Error for SettingsError {}
 
-    // by default,we scope Turborepo artifacts using the "TURBO_TEAM" name sent by turborepo
-    // which creates a folder within the S3 bucket and uploads everything under that.
-    let s3_bucket_name = env::var("S3_BUCKET_NAME").unwrap_or("turbo".to_owned());
+/// Reads one setting. Empty and whitespace-only values count as unset.
+fn read(lookup: &impl Fn(&str) -> Option<String>, name: &str) -> Option<String> {
+    lookup(name).filter(|v| !v.trim().is_empty())
+}
 
-    let turbo_token = env::var("TURBO_TOKEN").ok().map(SecretString::from);
+/// Parses a boolean setting. Accepts true, false, 1, 0, yes, no in any case.
+fn parse_bool(name: &'static str, raw: &str) -> Result<bool, SettingsError> {
+    let is_any = |words: &[&str]| words.iter().any(|w| raw.trim().eq_ignore_ascii_case(w));
+    if is_any(&["true", "1", "yes"]) {
+        Ok(true)
+    } else if is_any(&["false", "0", "no"]) {
+        Ok(false)
+    } else {
+        Err(SettingsError::Invalid {
+            name,
+            expected: "one of true, false, 1, 0, yes, no (any case)",
+        })
+    }
+}
 
-    AppSettings {
-        host,
+/// Builds the settings from a lookup function for env values.
+pub fn settings_from(
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Result<AppSettings, SettingsError> {
+    let port = match read(&lookup, "PORT") {
+        None => 8000,
+        Some(v) => v.parse::<u16>().map_err(|_| SettingsError::Invalid {
+            name: "PORT",
+            expected: "a port number from 0 to 65535",
+        })?,
+    };
+
+    let s3_server_side_encryption = read(&lookup, "S3_SERVER_SIDE_ENCRYPTION")
+        .map(|v| {
+            v.parse::<S3ServerSideEncryption>()
+                .map_err(|_| SettingsError::Invalid {
+                    name: "S3_SERVER_SIDE_ENCRYPTION",
+                    expected: "one of AES256, aws:fsx, aws:kms, aws:kms:dsse",
+                })
+        })
+        .transpose()?;
+
+    let secret = |name| read(&lookup, name).map(SecretString::from);
+    let s3_access_key = secret("S3_ACCESS_KEY");
+    let s3_secret_key = secret("S3_SECRET_KEY");
+    if s3_access_key.is_some() != s3_secret_key.is_some() {
+        return Err(SettingsError::HalfSetS3Keys);
+    }
+
+    let s3_use_path_style = match read(&lookup, "S3_USE_PATH_STYLE") {
+        None => false,
+        Some(v) => parse_bool("S3_USE_PATH_STYLE", &v)?,
+    };
+
+    Ok(AppSettings {
+        host: read(&lookup, "HOST").unwrap_or_else(|| "127.0.0.1".to_owned()),
         port,
         s3_access_key,
         s3_secret_key,
-        s3_region,
-        s3_endpoint,
-        s3_bucket_name,
+        s3_region: read(&lookup, "S3_REGION").unwrap_or_else(|| "eu-central-1".to_owned()),
+        s3_endpoint: read(&lookup, "S3_ENDPOINT"),
+        // Artifacts are scoped by the "TURBO_TEAM" name sent by Turborepo,
+        // which becomes a folder inside this bucket.
+        s3_bucket_name: read(&lookup, "S3_BUCKET_NAME").unwrap_or_else(|| "turbo".to_owned()),
         s3_use_path_style,
         s3_server_side_encryption,
-        turbo_token,
-    }
+        turbo_token: secret("TURBO_TOKEN"),
+    })
+}
+
+/// Reads the settings from the process environment.
+pub fn get_settings() -> Result<AppSettings, SettingsError> {
+    settings_from(|name| env::var(name).ok())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use secrecy::ExposeSecret;
+    use std::collections::HashMap;
+
+    fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let map: HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        move |name| map.get(name).cloned()
+    }
+
+    fn assert_defaults(s: &AppSettings) {
+        assert_eq!(s.port, 8000);
+        assert_eq!(s.host, "127.0.0.1");
+        assert_eq!(s.s3_region, "eu-central-1");
+        assert_eq!(s.s3_bucket_name, "turbo");
+        assert!(!s.s3_use_path_style);
+        assert!(s.s3_access_key.is_none());
+        assert!(s.s3_secret_key.is_none());
+        assert!(s.s3_endpoint.is_none());
+        assert!(s.s3_server_side_encryption.is_none());
+        assert!(s.turbo_token.is_none());
+    }
+
+    #[test]
+    fn defaults_when_nothing_is_set() {
+        assert_defaults(&settings_from(env(&[])).unwrap());
+    }
+
+    #[test]
+    fn empty_values_count_as_unset() {
+        let s = settings_from(env(&[
+            ("S3_ACCESS_KEY", ""),
+            ("S3_SECRET_KEY", ""),
+            ("S3_ENDPOINT", ""),
+            ("TURBO_TOKEN", ""),
+            ("HOST", ""),
+            ("S3_REGION", ""),
+            ("S3_BUCKET_NAME", ""),
+            ("S3_USE_PATH_STYLE", ""),
+        ]))
+        .unwrap();
+        assert_defaults(&s);
+    }
+
+    #[test]
+    fn whitespace_only_values_count_as_unset() {
+        let s = settings_from(env(&[
+            ("TURBO_TOKEN", "  "),
+            ("S3_ENDPOINT", "\t"),
+            ("S3_USE_PATH_STYLE", "  "),
+        ]))
+        .unwrap();
+        assert!(!s.s3_use_path_style);
+        assert!(s.turbo_token.is_none());
+        assert!(s.s3_endpoint.is_none());
+    }
+
+    #[test]
+    fn empty_port_and_encryption_use_defaults() {
+        let s = settings_from(env(&[("PORT", ""), ("S3_SERVER_SIDE_ENCRYPTION", "")])).unwrap();
+        assert_eq!(s.port, 8000);
+        assert!(s.s3_server_side_encryption.is_none());
+    }
+
+    #[test]
+    fn reads_set_values() {
+        let s = settings_from(env(&[
+            ("PORT", "9001"),
+            ("HOST", "0.0.0.0"),
+            ("S3_ACCESS_KEY", "ak"),
+            ("S3_SECRET_KEY", "sk"),
+            ("S3_ENDPOINT", "http://localhost:9000"),
+            ("S3_USE_PATH_STYLE", "true"),
+            ("S3_REGION", "us-east-1"),
+            ("S3_BUCKET_NAME", "cache"),
+            ("S3_SERVER_SIDE_ENCRYPTION", "aws:kms"),
+            ("TURBO_TOKEN", "tok"),
+        ]))
+        .unwrap();
+        assert_eq!(s.port, 9001);
+        assert_eq!(s.host, "0.0.0.0");
+        assert_eq!(s.s3_access_key.unwrap().expose_secret(), "ak");
+        assert_eq!(s.s3_secret_key.unwrap().expose_secret(), "sk");
+        assert_eq!(s.s3_endpoint.as_deref(), Some("http://localhost:9000"));
+        assert!(s.s3_use_path_style);
+        assert_eq!(s.s3_region, "us-east-1");
+        assert_eq!(s.s3_bucket_name, "cache");
+        assert_eq!(
+            s.s3_server_side_encryption,
+            Some(S3ServerSideEncryption::AwsKms)
+        );
+        assert_eq!(s.turbo_token.unwrap().expose_secret(), "tok");
+    }
+
+    #[test]
+    fn path_style_accepts_any_case() {
+        for v in ["TRUE", "True", "yes", "YES", "1", " true "] {
+            let s = settings_from(env(&[("S3_USE_PATH_STYLE", v)])).unwrap();
+            assert!(s.s3_use_path_style, "{v}");
+        }
+        for v in ["FALSE", "no", "No", "0", " no "] {
+            let s = settings_from(env(&[("S3_USE_PATH_STYLE", v)])).unwrap();
+            assert!(!s.s3_use_path_style, "{v}");
+        }
+    }
+
+    #[test]
+    fn invalid_path_style_is_an_error() {
+        let e = settings_from(env(&[("S3_USE_PATH_STYLE", "maybe")]))
+            .err()
+            .unwrap();
+        assert!(matches!(
+            e,
+            SettingsError::Invalid {
+                name: "S3_USE_PATH_STYLE",
+                ..
+            }
+        ));
+        assert!(e.to_string().contains("S3_USE_PATH_STYLE"));
+        assert!(e.to_string().contains("true, false, 1, 0, yes, no"));
+    }
+
+    #[test]
+    fn invalid_port_is_an_error() {
+        let e = settings_from(env(&[("PORT", "abc")])).err().unwrap();
+        assert!(matches!(e, SettingsError::Invalid { name: "PORT", .. }));
+    }
+
+    #[test]
+    fn out_of_range_port_is_an_error() {
+        let e = settings_from(env(&[("PORT", "70000")])).err().unwrap();
+        assert!(matches!(e, SettingsError::Invalid { name: "PORT", .. }));
+    }
+
+    #[test]
+    fn invalid_encryption_is_an_error() {
+        let e = settings_from(env(&[("S3_SERVER_SIDE_ENCRYPTION", "des")]))
+            .err()
+            .unwrap();
+        assert!(matches!(
+            e,
+            SettingsError::Invalid {
+                name: "S3_SERVER_SIDE_ENCRYPTION",
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn errors_do_not_echo_the_value() {
+        for name in ["PORT", "S3_SERVER_SIDE_ENCRYPTION", "S3_USE_PATH_STYLE"] {
+            let e = settings_from(env(&[(name, "leaked-secret-value")]))
+                .err()
+                .unwrap();
+            assert!(!e.to_string().contains("leaked-secret-value"), "{name}");
+            assert!(!format!("{e:?}").contains("leaked-secret-value"), "{name}");
+        }
+    }
+
+    #[test]
+    fn only_access_key_is_an_error() {
+        let e = settings_from(env(&[("S3_ACCESS_KEY", "x")])).err();
+        assert_eq!(e, Some(SettingsError::HalfSetS3Keys));
+    }
+
+    #[test]
+    fn only_secret_key_is_an_error() {
+        let e = settings_from(env(&[("S3_SECRET_KEY", "x")])).err();
+        assert_eq!(e, Some(SettingsError::HalfSetS3Keys));
+    }
+
+    #[test]
+    fn one_s3_key_with_the_other_empty_is_an_error() {
+        let e = settings_from(env(&[("S3_ACCESS_KEY", "x"), ("S3_SECRET_KEY", "")])).err();
+        assert_eq!(e, Some(SettingsError::HalfSetS3Keys));
+    }
+
+    #[test]
+    fn half_set_error_names_both_variables() {
+        let msg = SettingsError::HalfSetS3Keys.to_string();
+        assert!(msg.contains("S3_ACCESS_KEY"));
+        assert!(msg.contains("S3_SECRET_KEY"));
+    }
 
     #[test]
     fn parse_aes256_encryption() {
