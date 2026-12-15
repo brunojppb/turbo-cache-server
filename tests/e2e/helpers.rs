@@ -85,7 +85,7 @@ static TRACING: LazyLock<()> = LazyLock::new(|| {
     let version = "0.0.0";
     let filter_level = String::from("debug");
 
-    let subscriber = get_telemetry_subscriber(
+    let (subscriber, providers) = get_telemetry_subscriber(
         subscriber_name,
         subscriber_name.into(),
         version,
@@ -93,6 +93,8 @@ static TRACING: LazyLock<()> = LazyLock::new(|| {
         || BufferWriter,
     );
     init_telemetry_subscriber(subscriber);
+    // Tests never flush; keep the providers alive for the whole process.
+    std::mem::forget(providers);
 });
 
 /// Every log line written so far, one JSON record per line.

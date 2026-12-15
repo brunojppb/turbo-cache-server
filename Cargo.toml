@@ -37,9 +37,18 @@ opentelemetry_sdk = { version = "0.33", features = [
   "experimental_trace_batch_span_processor_with_async_runtime",
   "experimental_metrics_periodicreader_with_async_runtime",
 ] }
-opentelemetry-otlp = { version = "0.33.0", features = [
+# tls-roots: gRPC TLS checks certificates against the system certificate store.
+opentelemetry-otlp = { version = "0.33.0", default-features = false, features = [
+  "trace",
+  "metrics",
+  "internal-logs",
   "grpc-tonic",
+  "http-proto",
   "http-json",
+  "reqwest-client",
+  "reqwest-rustls",
+  "tls-aws-lc",
+  "tls-roots",
 ] }
 opentelemetry-semantic-conventions = { version = "0.33.0", features = [
   "semconv_experimental",
@@ -52,6 +61,7 @@ subtle = "2"
 dotenvy = "0.15"
 
 [dev-dependencies]
+opentelemetry_sdk = { version = "0.33", features = ["testing"] }
 pretty_assertions = "1.4.1"
 reqwest = "0.13"
 url = "2"

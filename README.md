@@ -416,8 +416,9 @@ Turbo Cache Server includes built-in support for [OpenTelemetry](https://opentel
 ### Features
 
 - **Distributed Tracing**: Track request flows through your cache server with detailed span data
-- **Metrics Collection**: Monitor performance metrics like request rates, latencies, and cache hit/miss ratios
-- **OTLP Export**: Supports both gRPC and HTTP protocols for exporting telemetry data
+- **Metrics Collection**: Count cache hits, misses, stores and errors, and watch the process CPU and memory
+- **OTLP Export**: Exports over gRPC, HTTP/protobuf or HTTP/JSON, to `http` or `https` endpoints
+- **Clean Shutdown**: On `SIGTERM` or `SIGINT`, the server first waits up to 30 seconds for open requests to finish. Then it sends the spans and metrics it still holds, for up to 5 seconds. Set the stop grace period to cover both steps: `docker stop` kills the process after 10 seconds by default, and Kubernetes kills it after 30 seconds
 - **Industry Standard**: Compatible with any OpenTelemetry-compliant backend
 
 ### Service Identification
@@ -445,6 +446,19 @@ export OTEL_SDK_DISABLED="true"
 
 When disabled, no OTLP exporters or system metric collectors will be initialized, and no connections will be attempted to any collector endpoint. Standard console and file logging will continue to work normally.
 
+### Metrics
+
+The server emits these instruments:
+
+| Instrument | Type | Attributes |
+| --- | --- | --- |
+| `decay.cache.requests` | Counter | `operation`: `get`, `head` or `put`. `result`: `hit`, `miss`, `error` or `stored` |
+| `system.cpu.utilization` | Gauge | |
+| `system.memory.usage` | Gauge | |
+| `system.memory.virtual` | Gauge | |
+
+A `get` or `head` that finds the artifact counts as `hit`, and one that finds nothing counts as `miss`. A `put` that the bucket accepts counts as `stored`. A request that fails at the bucket counts as `error`, and so does a `put` whose upload stops early. Prometheus shows the counter as `decay_cache_requests_total`. Request rate and latency come from the HTTP spans.
+
 ### Configuration
 
 To enable OpenTelemetry export, set the following environment variables:
@@ -453,7 +467,7 @@ To enable OpenTelemetry export, set the following environment variables:
 # OTLP endpoint (gRPC by default)
 export OTEL_EXPORTER_OTLP_ENDPOINT="http://localhost:4317"
 
-# Or use HTTP protocol
+# Or use HTTP: "http/protobuf" or "http/json"
 export OTEL_EXPORTER_OTLP_PROTOCOL="http/protobuf"
 export OTEL_EXPORTER_OTLP_ENDPOINT="http://localhost:4318"
 
@@ -461,6 +475,10 @@ export OTEL_EXPORTER_OTLP_ENDPOINT="http://localhost:4318"
 # observability platform (defaults to "decay")
 export OTEL_SERVICE_NAME="turbo-cache-server"
 ```
+
+`OTEL_EXPORTER_OTLP_PROTOCOL` accepts `grpc` (the default), `http/protobuf` and `http/json`. `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL` and `OTEL_EXPORTER_OTLP_METRICS_PROTOCOL` override it for one signal. The server logs a warning for any other value and uses `grpc`.
+
+An `https://` endpoint uses TLS for both gRPC and HTTP. The server checks the collector's certificate against the system certificate store. The Docker images include a CA bundle.
 
 For platform-specific configurations:
 

@@ -7,6 +7,7 @@ use crate::{
     app_settings::AppSettings,
     artifact_cache::ArtifactCache,
     auth::turbo_token::validate_turbo_token,
+    cache_metrics::CacheMetrics,
     http_span::DecayRootSpanBuilder,
     routes::{
         HEALTH_CHECK_PATH, artifacts_status, get_file, head_check_file, health_check, post_events,
@@ -16,7 +17,8 @@ use crate::{
 };
 
 pub fn run(listener: TcpListener, app_settings: AppSettings) -> Result<Server, std::io::Error> {
-    let cache = web::Data::new(ArtifactCache::new(Storage::new(&app_settings)));
+    let metrics = CacheMetrics::new(&opentelemetry::global::meter(env!("CARGO_PKG_NAME")));
+    let cache = web::Data::new(ArtifactCache::new(Storage::new(&app_settings), metrics));
     let port = listener
         .local_addr()
         .expect("TCPListener should be valid")
