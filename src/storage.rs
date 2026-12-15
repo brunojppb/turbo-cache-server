@@ -137,7 +137,7 @@ pub enum StorageError {
     /// S3 answered with an HTTP error status other than 404 and throttling.
     /// `code` is the S3 error code, kept only when it is short and plain.
     Rejected { status: u16, code: Option<String> },
-    /// The request did not reach S3, or S3 did not answer in time.
+    /// The connection to S3 failed, or S3 stopped sending data in time, before or during its answer.
     Unreachable(S3Error),
     /// Any other failure inside the S3 client, such as building or signing a request, loading credentials, or parsing a response.
     Failed(S3Error),
@@ -173,7 +173,9 @@ impl fmt::Display for StorageError {
                     write!(f, "S3 returned an error (HTTP {status}{code_part})")
                 }
             }
-            Self::Unreachable(error) => write!(f, "S3 could not be reached: {error}"),
+            Self::Unreachable(error) => {
+                write!(f, "the connection to S3 failed or timed out: {error}")
+            }
             Self::Failed(error) => write!(f, "S3 request failed: {error}"),
             Self::UploadBody(error) => {
                 write!(f, "reading the upload from the client failed: {error}")
@@ -515,7 +517,7 @@ pub(crate) mod tests {
             text.contains("403") && text.contains("s3:ListBucket"),
             "{text}"
         );
-        assert!(!text.contains("could not be reached"), "{text}");
+        assert!(!text.contains("connection to S3"), "{text}");
     }
 
     #[test]

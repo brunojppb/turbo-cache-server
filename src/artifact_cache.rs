@@ -16,16 +16,11 @@ const METADATA_WAIT: Duration = Duration::from_secs(5);
 pub struct ArtifactCache {
     storage: Storage,
     metrics: CacheMetrics,
-    metadata_wait: Duration,
 }
 
 impl ArtifactCache {
     pub fn new(storage: Storage, metrics: CacheMetrics) -> Self {
-        Self {
-            storage,
-            metrics,
-            metadata_wait: METADATA_WAIT,
-        }
+        Self { storage, metrics }
     }
 
     pub async fn put<S: Stream<Item = io::Result<Bytes>> + Unpin>(
@@ -60,18 +55,17 @@ impl ArtifactCache {
 
     /// Metadata is optional for a download, so a failed or slow HEAD gives the default.
     async fn head_or_default(&self, id: &ArtifactId) -> Result<ArtifactMetadata, StorageError> {
-        let metadata =
-            match tokio::time::timeout(self.metadata_wait, self.storage.head_file(id)).await {
-                Ok(Ok(metadata)) => metadata,
-                Ok(Err(error)) => {
-                    tracing::warn!(error = %error, "HEAD request failed, omitting object metadata");
-                    ArtifactMetadata::default()
-                }
-                Err(_) => {
-                    tracing::warn!("HEAD request timed out, omitting object metadata");
-                    ArtifactMetadata::default()
-                }
-            };
+        let metadata = match tokio::time::timeout(METADATA_WAIT, self.storage.head_file(id)).await {
+            Ok(Ok(metadata)) => metadata,
+            Ok(Err(error)) => {
+                tracing::warn!(error = %error, "HEAD request failed, omitting object metadata");
+                ArtifactMetadata::default()
+            }
+            Err(_) => {
+                tracing::warn!("HEAD request timed out, omitting object metadata");
+                ArtifactMetadata::default()
+            }
+        };
         Ok(metadata)
     }
 }
@@ -90,20 +84,20 @@ mod tests {
     use crate::storage::tests::{FakeS3, artifact, start_fake_s3, storage_with_request_limit};
     use crate::{app_settings::AppSettings, cache_metrics::exported_requests};
 
-    fn cache(behavior: FakeS3, metadata_wait: Duration) -> ArtifactCache {
+    fn cache(behavior: FakeS3) -> ArtifactCache {
         let storage = storage_with_request_limit(start_fake_s3(behavior), Duration::from_secs(10));
         ArtifactCache {
             storage,
             metrics: CacheMetrics::new(&opentelemetry::global::meter("test")),
-            metadata_wait,
         }
     }
 
     #[tokio::test]
     async fn starts_a_download_when_the_head_exceeds_its_wait() {
-        let cache = cache(FakeS3::StallHead, Duration::from_millis(200));
+        let cache = cache(FakeS3::StallHead);
+        let limit = METADATA_WAIT + Duration::from_secs(2);
 
-        let result = tokio::time::timeout(Duration::from_secs(2), cache.get(&artifact()))
+        let result = tokio::time::timeout(limit, cache.get(&artifact()))
             .await
             .expect("the download should not wait for the HEAD");
 
@@ -118,7 +112,7 @@ mod tests {
 
     #[tokio::test]
     async fn returns_a_missing_artifact_without_waiting_for_the_head() {
-        let cache = cache(FakeS3::MissingStallHead, Duration::from_secs(10));
+        let cache = cache(FakeS3::MissingStallHead);
 
         let result = tokio::time::timeout(Duration::from_secs(2), cache.get(&artifact()))
             .await
