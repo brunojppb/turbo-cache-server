@@ -684,7 +684,7 @@ async fn artifact_check_returns_server_error_when_s3_fails_test() {
     let client = reqwest::Client::new();
     let file_mock = TurboArtifactFileMock::new();
 
-    mock_s3_head_req(&app, &file_mock, 503).await;
+    mock_s3_head_req(&app, &file_mock, 500).await;
 
     let response = client
         .head(format!(
@@ -696,6 +696,56 @@ async fn artifact_check_returns_server_error_when_s3_fails_test() {
         .expect("Failed to HEAD and check artifact from cache server");
 
     assert_eq!(response.status(), 500);
+}
+
+#[tokio::test]
+async fn artifact_check_returns_service_unavailable_when_s3_throttles_test() {
+    let app = spawn_app(None).await;
+
+    let client = reqwest::Client::new();
+    let file_mock = TurboArtifactFileMock::new();
+
+    mock_s3_head_req(&app, &file_mock, 503).await;
+
+    let response = client
+        .head(format!(
+            "{}/v8/artifacts/{}?slug={}",
+            app.address, file_mock.file_hash, file_mock.team
+        ))
+        .send()
+        .await
+        .expect("Failed to HEAD and check artifact from cache server");
+
+    assert_eq!(response.status(), 503);
+}
+
+#[tokio::test]
+async fn download_artifact_returns_service_unavailable_when_s3_slows_down_test() {
+    let app = spawn_app(None).await;
+
+    let client = reqwest::Client::new();
+    let file_mock = TurboArtifactFileMock::new();
+
+    Mock::given(path(format!(
+        "/{}/{}/{}",
+        app.bucket_name, file_mock.team, file_mock.file_hash
+    )))
+    .respond_with(
+        ResponseTemplate::new(503).set_body_string("<Error><Code>SlowDown</Code></Error>"),
+    )
+    .mount(&app.storage_server)
+    .await;
+
+    let response = client
+        .get(format!(
+            "{}/v8/artifacts/{}?slug={}",
+            app.address, file_mock.file_hash, file_mock.team
+        ))
+        .send()
+        .await
+        .expect("Failed to GET artifact from the cache server");
+
+    assert_eq!(response.status(), 503);
 }
 
 /// A head request must be performed to the S3 bucket

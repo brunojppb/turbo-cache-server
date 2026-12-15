@@ -45,7 +45,13 @@ impl CacheResult {
         match result {
             Ok(_) => Self::Hit,
             Err(StorageError::NotFound) => Self::Miss,
-            Err(StorageError::Unreachable(_)) => Self::Error,
+            Err(
+                StorageError::Throttled { .. }
+                | StorageError::Rejected { .. }
+                | StorageError::Unreachable(_)
+                | StorageError::Failed(_)
+                | StorageError::UploadBody(_),
+            ) => Self::Error,
         }
     }
 

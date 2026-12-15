@@ -6,7 +6,6 @@ use actix_web::{
 };
 use futures::StreamExt;
 use serde::Serialize;
-use tokio_util::io::StreamReader;
 
 use crate::{
     artifact_cache::ArtifactCache,
@@ -94,6 +93,16 @@ pub async fn post_list_team_artifacts() -> impl Responder {
     HttpResponse::Ok().json(&EMPTY_HASHES)
 }
 
+/// Logs a storage failure and answers 503 when S3 asked to retry later, else 500.
+fn storage_error_response(error: &StorageError, action: &'static str) -> HttpResponse {
+    tracing::error!(error = %error, "{action}");
+    if error.is_throttled() {
+        HttpResponse::ServiceUnavailable().finish()
+    } else {
+        HttpResponse::InternalServerError().finish()
+    }
+}
+
 #[tracing::instrument(name = "Check artifact", skip(req, cache))]
 pub async fn head_check_file(req: HttpRequest, cache: Data<ArtifactCache>) -> impl Responder {
     let artifact_info = match artifact_id_from_request(&req) {
@@ -108,10 +117,7 @@ pub async fn head_check_file(req: HttpRequest, cache: Data<ArtifactCache>) -> im
             builder.finish()
         }
         Err(StorageError::NotFound) => HttpResponse::NotFound().finish(),
-        Err(error) => {
-            tracing::error!(error = %error, "Could not check artifact on the bucket");
-            HttpResponse::InternalServerError().finish()
-        }
+        Err(error) => storage_error_response(&error, "Could not check artifact on the bucket"),
     }
 }
 
@@ -136,10 +142,9 @@ pub async fn put_file(
 
     let metadata = metadata_from_request(&req);
 
-    let io_stream = body.map(|chunk| chunk.map_err(std::io::Error::other));
-    let mut reader = StreamReader::new(io_stream);
+    let body = body.map(|chunk| chunk.map_err(std::io::Error::other));
 
-    match cache.put(&artifact_info, &mut reader, &metadata).await {
+    match cache.put(&artifact_info, body, &metadata).await {
         Ok(_) => {
             let artifact = Artifact {
                 filename: artifact_info.hash.clone(),
@@ -147,10 +152,7 @@ pub async fn put_file(
 
             HttpResponse::Created().json(artifact)
         }
-        Err(error) => {
-            tracing::error!(error = %error, "Could not store artifact on the bucket");
-            HttpResponse::InternalServerError().finish()
-        }
+        Err(error) => storage_error_response(&error, "Could not store artifact on the bucket"),
     }
 }
 
@@ -167,8 +169,7 @@ pub async fn get_file(req: HttpRequest, cache: Data<ArtifactCache>) -> impl Resp
         Ok(response) => response,
         Err(StorageError::NotFound) => return HttpResponse::NotFound().finish(),
         Err(error) => {
-            tracing::error!(error = %error, "Could not read artifact from the bucket");
-            return HttpResponse::InternalServerError().finish();
+            return storage_error_response(&error, "Could not read artifact from the bucket");
         }
     };
 
