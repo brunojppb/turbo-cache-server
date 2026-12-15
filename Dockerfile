@@ -24,12 +24,14 @@ FROM scratch AS artifact
 COPY --from=builder /app/target/release/decay /decay
 
 FROM alpine:3.25.0 AS certificates
-RUN apk add --no-cache ca-certificates
+RUN apk add --no-cache ca-certificates && mkdir /logs
 
 # Standalone source build remains available with `docker build .`.
 FROM scratch AS runtime
 WORKDIR /app
 COPY --from=artifact /decay /usr/bin/decay
 COPY --from=certificates /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+COPY --from=certificates --chown=65532:65532 /logs /logs
 ENV HOST="0.0.0.0"
+USER 65532:65532
 CMD ["/usr/bin/decay"]

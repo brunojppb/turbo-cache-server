@@ -3,6 +3,13 @@
 set -euo pipefail
 image="$1"
 binary="$2"
+image_user=$(docker image inspect -f '{{.Config.User}}' "$image")
+case "${image_user%%:*}" in
+  '' | root | 0)
+    echo 'Image must run as a non-root user' >&2
+    exit 1
+    ;;
+esac
 container=$(docker create -p 127.0.0.1::8000 \
   -e S3_ACCESS_KEY=smoke-test -e S3_SECRET_KEY=smoke-test \
   -e S3_ENDPOINT=http://127.0.0.1:9000 "$image")
