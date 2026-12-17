@@ -23,7 +23,7 @@ RUN cargo build --release --locked --bin decay
 FROM scratch AS artifact
 COPY --from=builder /app/target/release/decay /decay
 
-FROM alpine:3.25.0 AS certificates
+FROM alpine:3.25.1 AS certificates
 RUN apk add --no-cache ca-certificates && mkdir /logs
 
 # Standalone source build remains available with `docker build .`.
