@@ -1,6 +1,12 @@
 {
   $schema: "https://docs.renovatebot.com/renovate-schema.json",
-  extends: ["config:recommended", "helpers:pinGitHubActionDigestsToSemver"],
+  // One weekly PR for non-major updates keeps PR and main builds rare.
+  extends: [
+    "config:recommended",
+    "helpers:pinGitHubActionDigestsToSemver",
+    "group:allNonMajor",
+    "schedule:weekly"
+  ],
   lockFileMaintenance: {
     enabled: true,
     automerge: true,

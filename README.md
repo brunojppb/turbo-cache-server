@@ -702,7 +702,8 @@ between releases weeks apart, unless explicitly deleted or removed by a cleanup
 policy. Keep them excluded from registry cleanup rules. Changing dependencies,
 build flags or the Rust toolchain can invalidate cached layers.
 
-Trusted pushes to `main` and releases update the cache using `GITHUB_TOKEN` with
+The weekly cache warm on `main`, its manual runs, and releases update the cache
+using `GITHUB_TOKEN` with
 `packages: write`. PR builds restore anonymously from the existing public GHCR
 package and never publish caches; fork PRs need no registry credentials. Writes
 are serialized per architecture on the same branch. A missing cache causes a
