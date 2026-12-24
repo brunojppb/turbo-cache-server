@@ -1,5 +1,5 @@
 # CI overrides this from rust-toolchain.toml. check-rust-version.py keeps both equal.
-ARG RUST_VERSION=1.100.1
+ARG RUST_VERSION=1.101.0
 FROM rust:${RUST_VERSION}-alpine AS chef
 WORKDIR /app
 RUN apk add --no-cache musl-dev perl make && \
@@ -7,6 +7,7 @@ RUN apk add --no-cache musl-dev perl make && \
 
 FROM chef AS planner
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY .cargo ./.cargo
 COPY src ./src
 COPY tests ./tests
 RUN cargo chef prepare --recipe-path recipe.json
@@ -15,6 +16,7 @@ FROM chef AS builder
 COPY --from=planner /app/recipe.json recipe.json
 RUN cargo chef cook --release --locked --recipe-path recipe.json
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY .cargo ./.cargo
 COPY src ./src
 COPY tests ./tests
 RUN cargo build --release --locked --bin decay

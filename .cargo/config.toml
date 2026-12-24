@@ -1,0 +1,3 @@
+# Lives here, not in Cargo.toml: cargo-chef drops trim-paths from the manifest, so every dependency would compile twice.
+[profile.release]
+trim-paths = "object" # Keep build machine paths out of the shipped binary.
