@@ -1,5 +1,5 @@
 # CI overrides this from rust-toolchain.toml. check-rust-version.py keeps both equal.
-ARG RUST_VERSION=1.100.1
+ARG RUST_VERSION=1.101.0
 FROM rust:${RUST_VERSION}-alpine AS chef
 WORKDIR /app
 RUN apk add --no-cache musl-dev perl make && \
